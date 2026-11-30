@@ -169,6 +169,7 @@ pub fn start(home: &Home, d: &Value) -> (u16, Value) {
         "id": id, "created": created, "ref": ref_, "purpose": purpose, "depth": depth, "notes": notes,
         "cats": cats, "sermon_options": sermon_options, "engine": engine, "model": model,
         "my_sermons": study::prompt::clean_my_sermons(d.get("my_sermons"), &depth),
+        "paper_ref": study::prompt::clean_paper_ref(d.get("paper_ref")),
         "session_id": null, "status": "queued", "turns": [turn],
     });
     let _ = write_job(home, &id, &j);
@@ -302,6 +303,8 @@ pub fn list(home: &Home) -> Value {
                 "status": job_status(&j),
                 "turns": j.get("turns").and_then(|t| t.as_array()).map(|t| t.len()).unwrap_or(0),
                 "engine": j.get("engine").cloned().unwrap_or(Value::Null),
+                "model": j.get("model").cloned().unwrap_or(Value::Null),
+                "paper_ref": j.get("paper_ref").cloned().unwrap_or(Value::Null),
             }));
         }
     }
@@ -614,7 +617,9 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     // 2. 지시문
     let images = engine == "claude";
     let my_sermons = j.get("my_sermons").cloned();
-    let prompts = match study::prompt::get_with(home, &ref_, &purpose, &depth, &notes, q.as_deref(), prev_md_for_prompt.as_deref(), images, my_sermons.as_ref(), &mut |s| rec.info("info", s)) {
+    // 논문 참고: 기록에는 정리한 {"lang": …} 꼴로 들어 있다(끄면 null).
+    let paper_ref = j.get("paper_ref").filter(|v| v.get("lang").and_then(|l| l.as_str()).is_some()).cloned().unwrap_or(Value::Null);
+    let prompts = match study::prompt::get_full(home, &ref_, &purpose, &depth, &notes, q.as_deref(), prev_md_for_prompt.as_deref(), images, my_sermons.as_ref(), &paper_ref, &mut |s| rec.info("info", s)) {
         Ok(p) => p,
         Err(e) => {
             rec.info("error", &e);
@@ -653,6 +658,15 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
         let mut r = result;
         r.status = "stopped".into();
         rec.info("info", "멈췄습니다");
+        r
+    } else {
+        result
+    };
+
+    // 논문 참고: 논문 링크 쪽의 'p.' 를 바로잡는다(서버와 같게).
+    let result = if !paper_ref.is_null() && !result.md.is_empty() {
+        let mut r = result;
+        r.md = study::prompt::fix_paper_links(&r.md);
         r
     } else {
         result
@@ -849,6 +863,23 @@ fn step_text(name: &str, args: &Value, titles: &HashMap<String, String>) -> Stri
             if t.is_empty() { g("folder") } else { t }
         }),
         "list_topics" => "주제 분류표 보기".to_string(),
+        "find_papers" => {
+            let (what, v) = if !g("passage").is_empty() {
+                ("본문", g("passage"))
+            } else if !g("query").is_empty() {
+                ("주제", g("query"))
+            } else {
+                ("가까운 논문", title_of(&g("related_to")))
+            };
+            let lang = match g("lang").as_str() {
+                "ko" => " (한국어)",
+                "en" => " (영어)",
+                _ => "",
+            };
+            format!("논문 찾기({what}): {v}{lang}")
+        }
+        "find_related" => format!("가까운 자료 찾기: 《{}》", title_of(&g("book_id"))),
+        "paper_overview" => format!("논문 한눈에: 《{}》", title_of(&g("book_id"))),
         "search_in_book" => format!("책 안에서 찾기: 《{}》 \"{}\"", title_of(&g("book_id")), g("query")),
         "book_toc" => format!("목차 보기: 《{}》", title_of(&g("book_id"))),
         _ => name.to_string(),
@@ -857,14 +888,10 @@ fn step_text(name: &str, args: &Value, titles: &HashMap<String, String>) -> Stri
 
 // ---- 엔진별 실행 ----
 
-/// API 엔진의 로컬 단계 한도(설계서: quick 14 / normal 24 / deep 36).
-/// prompts.max_steps 는 서버가 depth 에서 주므로 30/55/90 으로 역추적한다.
+/// API 엔진의 로컬 단계 한도(설계서: quick 14 / normal 24 / deep 36, 논문 참고면 조금 더).
+/// 지시문을 받을 때 깊이에서 정해 둔다(서버 max_steps 는 논문 참고로 늘어나 깊이를 거꾸로 셀 수 없다).
 fn depth_limit(prompts: &study::prompt::Prompts) -> u32 {
-    match prompts.max_steps {
-        0..=30 => 14,
-        31..=55 => 24,
-        _ => 36,
-    }
+    prompts.local_limit
 }
 
 fn run_engine(

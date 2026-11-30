@@ -111,6 +111,7 @@
     srNoClick: 0,
     reading: null,         // 서재 읽기 서랍 상태
     my: { n: 0, total: 0, ok: false },   // 내 설교 자료실: 이 본문(장)을 다룬 내 설교 수, 전체 수, 본문 인식 여부
+    pr: { n: null, ko: null },           // 논문 참고: 이 본문을 다룬 논문 수(전체·한국어)
   };
   const srDefaults = () => ({ preachers: null, church: '', status: 'all', source_type: 'all', match: 'main', max_items: 5, use: ['interpretation', 'outline', 'application'] });
 
@@ -413,6 +414,53 @@
     };
   }
 
+  // ------------------------------------------------------------ 논문 참고 (선택 항목, 2026-11-30)
+  // 본문 연구에서 서재의 공개 학술 논문도 함께 찾아 읽게 한다. 켜기/끄기와 범위(한국어만/한국어+영어)는 웹판과 같은 열쇠로 이 PC에 기억한다.
+  // 지시문(서버 appprompt·study/start)에 paper_ref 로 넘기면, 볼 수 있는 논문 범위는 서재 서버가 계정마다 정한다(회원·게스트 범위는 넓어지지 않음).
+  const PR_KEY = 'tl_study_paper_v1';
+  function prGet() {
+    try {
+      const v = JSON.parse(localStorage.getItem(PR_KEY) || 'null');
+      if (v && typeof v === 'object') return { on: !!v.on, lang: v.lang === 'ko' ? 'ko' : 'all' };
+    } catch (e) {}
+    return { on: false, lang: 'all' };
+  }
+  function prSet(o) {
+    try { localStorage.setItem(PR_KEY, JSON.stringify(Object.assign(prGet(), o))); } catch (e) {}
+    prPaint();
+  }
+  const prSend = () => { const o = prGet(); return o.on ? { on: true, lang: o.lang } : null; };
+  const prLabel = (pr) => (pr && pr.lang === 'ko' ? '한국어 논문만' : '한국어·영어 논문');
+  function prPaint() {
+    const box = $('#sprbox');
+    if (!box) return;
+    const o = prGet();
+    const n = o.lang === 'ko' ? S.pr.ko : S.pr.n;
+    const note = !o.on ? ''
+      : n == null ? (S.web.logged_in ? '본문을 넣으면 편수가 보입니다.' : '')
+        : n ? '이 본문을 다룬 논문 ' + n + '편(주 본문·인용) 가운데 골라 읽고, 보고서 끝에 \'참고한 논문\'으로 정리합니다.'
+          : '이 범위에는 이 본문을 다룬 논문이 없습니다.';
+    box.innerHTML = '<div class="scg"><span class="scgl">논문</span><div class="scchips">'
+      + '<button type="button" class="chip ' + (o.on ? 'on' : '') + (o.on && n === 0 ? ' zero' : '') + '" id="spr" title="서재의 공개 학술 논문(한국어·영어)도 찾아 읽고, 읽은 논문만 출처와 함께 인용해 보고서 끝에 \'참고한 논문\'으로 정리합니다">논문 참고'
+      + (n != null ? ' <span class="n">' + n + '</span>' : '') + '</button>'
+      + (o.on ? '<select id="sprlang" aria-label="논문 범위"><option value="all"' + (o.lang === 'all' ? ' selected' : '') + '>한국어+영어 논문</option><option value="ko"' + (o.lang === 'ko' ? ' selected' : '') + '>한국어 논문만</option></select>' : '')
+      + '</div></div>' + (note ? '<div class="muted s-note smy-note">' + esc(note) + '</div>' : '');
+    $('#spr').onclick = () => prSet({ on: !o.on });
+    const sel = $('#sprlang');
+    if (sel) sel.onchange = () => prSet({ lang: sel.value });
+  }
+  // 편수: /api/papers/find?mode=passage&limit=1 의 stats.n(전체)·ko(한국어)
+  async function prLoad(ref, stale) {
+    S.pr = { n: null, ko: null };
+    if (!ref || !S.web.logged_in) { prPaint(); return; }
+    try {
+      const a = await api('/api/papers/find?mode=passage&limit=1&q=' + encodeURIComponent(ref));
+      if (stale && stale()) return;
+      S.pr = { n: a && a.stats ? a.stats.n : null, ko: a && a.stats ? a.stats.ko : null };
+    } catch (e) { if (stale && stale()) return; }
+    prPaint();
+  }
+
   function srSync() {
     const el = $('#srpanel');
     if (el) el.hidden = !scGet().includes('ref_sermons');
@@ -425,9 +473,10 @@
   }
 
   async function scLoad() {
-    if (!S.web.logged_in) return;
+    if (!S.web.logged_in) { prPaint(); return; }
     const seq = ++S.scSeq;
     const v = ($('#sref') && $('#sref').value.trim()) || '';
+    prLoad(v, () => seq !== S.scSeq);
     myFor(v).then((m) => {
       if (seq !== S.scSeq) return;
       S.my = { n: m.match || 0, total: m.total || 0, ok: !!m.ref_ok };
@@ -768,7 +817,7 @@
   function homeHtml() {
     return '<div class="shome">'
       + '<div class="sform">'
-      + '<h1 class="s-h1">AI 본문 연구</h1>'
+      + '<div class="s-titlerow"><h1 class="s-h1">AI 본문 연구</h1>' + modeSegHtml('study') + '</div>'
       + '<p class="s-lead">본문을 넣고 참고할 자료와 AI를 고르면, 그 AI가 서재의 주석·설교를 직접 찾아 읽고 출처(책·쪽)가 달린 본문 연구 보고서를 씁니다. AI 사용료는 고른 AI의 계정에서 나갑니다.</p>'
       + '<div id="sconn">' + connHtml() + '</div>'
       + '<label class="field"><span>본문</span><input id="sref" placeholder="예: 사사기 6:11-24, 롬 8:14-17, 시 23" enterkeyhint="go" value="' + esc(S.settings.ref || '') + '"></label>'
@@ -780,7 +829,7 @@
       + (modelOptions() ? '<select id="smodel" aria-label="모델">' + modelOptions() + '</select>' : '') + '</div></div>'
       + '<div id="saikey"></div>'
       + '<label class="field"><span>요청·청중 <span class="muted-inline">(선택)</span></span><textarea id="snote" rows="3" placeholder="예: 청중은 50~70대 중심. 기도에 대한 도전으로 마무리하고 싶음. 기드온의 두려움을 중심으로.">' + esc(S.settings.notes || '') + '</textarea></label>'
-      + '<div class="field"><span>참고할 자료 <span class="muted" id="scmsg">본문을 넣으면 종류마다 몇 개가 있는지 보입니다</span></span><div id="scats"></div><div id="smybox"></div></div>'
+      + '<div class="field"><span>참고할 자료 <span class="muted" id="scmsg">본문을 넣으면 종류마다 몇 개가 있는지 보입니다</span></span><div id="scats"></div><div id="smybox"></div><div id="sprbox"></div></div>'
       + '<div id="sermon-options"></div>'
       + '<div class="sstart"><div id="sgo-wrap"></div><span class="muted" id="smsg"></span></div>'
       + '</div>'
@@ -870,13 +919,187 @@
     hydrate(body);
     wireConn();
     wireHome();
+    wireModeSeg();
     paintAiKey();
     scPaint(S.catsInfo && S.catsInfo.bible_book ? S.catsInfo : null);
     if (S.srData) srPaint();
+    prPaint();
     updateStartArea();
     if (preserve) body.scrollTop = keep;
     loadList();
     scLoad();
+  }
+
+  // ------------------------------------------------------------ AI 논문 연구 (관리자만, 2026-11-30)
+  // 웹판 #/papers/ai 와 같다: 서재 서버의 study.py mode='papers' 로 보내고(이 PC의 AI 로는 돌리지 않음),
+  // 결과는 보통 연구 보기 화면에서 본다. 시작은 서버가 관리자(tgkim)만 받고, Opus 도 관리자만(그 밖은 403).
+  const PPUR = ['금요기도회 설교', '주일 설교', '성경공부', '교리 연구'];
+  const PMODEL_KEY = 'tl_papers_model_v1';
+  const PFORM_KEY = 'theolib.papers.form';
+  const SGC = { season: 's-sg-season', popular: 's-sg-popular', sa: 's-sg-sa' };
+  const isOwner = () => !!((S.scope && S.scope.scope === 'owner') || (S.web && S.web.owner));
+  function pmodel() { try { return localStorage.getItem(PMODEL_KEY) === 'opus' ? 'opus' : 'sonnet'; } catch (e) { return 'sonnet'; } }
+  function pform() { try { return Object.assign({ kind: 'passage', ref: '', purpose: PPUR[0], depth: 'normal', lang: 'all', y1: '', y2: '', notes: '' }, JSON.parse(localStorage.getItem(PFORM_KEY) || '{}')); } catch (e) { return { kind: 'passage', ref: '', purpose: PPUR[0], depth: 'normal', lang: 'all', y1: '', y2: '', notes: '' }; } }
+  function pformSave(o) { try { localStorage.setItem(PFORM_KEY, JSON.stringify(Object.assign(pform(), o))); } catch (e) {} }
+
+  function setBack(label) {
+    const b = $('#sback');
+    if (!b) return;
+    const t = b.lastChild;
+    if (t && t.nodeType === 3) t.nodeValue = label;
+  }
+
+  // 관리자에게만 '본문 연구 | 논문 연구' 를 보인다.
+  function modeSegHtml(on) {
+    if (!isOwner()) return '';
+    return '<div class="seg s-modes" role="tablist" aria-label="연구 종류">'
+      + '<button type="button" role="tab" data-smode="study"' + (on === 'study' ? ' class="on" aria-selected="true"' : '') + '>본문 연구</button>'
+      + '<button type="button" role="tab" data-smode="papers"' + (on === 'papers' ? ' class="on" aria-selected="true"' : '') + '>논문 연구</button></div>';
+  }
+  function wireModeSeg() {
+    $$('[data-smode]').forEach((b) => (b.onclick = () => { if (b.dataset.smode === 'papers') paintPapers(); else paintHome(); }));
+  }
+
+  function papersHtml() {
+    const f = pform();
+    const pk = f.kind === 'topic' ? 'topic' : 'passage';
+    return '<div class="shome">'
+      + '<div class="sform">'
+      + '<div class="s-titlerow"><h1 class="s-h1">AI 논문 연구</h1>' + modeSegHtml('papers') + '</div>'
+      + '<p class="s-lead">본문이나 주제를 넣으면 클로드(구독, 기본 Sonnet)가 서재의 공개 논문만 찾아 읽고, 연구 지형·쟁점별 입장 비교·설교 통찰·인용할 문장을 정리합니다. 주석·설교·단행본은 읽지 않습니다. 서재 서버(집 PC)에서 돌고, 클로드 한도에 걸리면 다른 AI·유료 API로 바꾸지 않고 멈춥니다.</p>'
+      + '<div id="sconn">' + connHtml() + '</div>'
+      + '<div class="field"><span>찾을 것</span><div class="seg s-pk"><button type="button" data-pk="passage"' + (pk === 'passage' ? ' class="on"' : '') + '>성경 본문</button><button type="button" data-pk="topic"' + (pk === 'topic' ? ' class="on"' : '') + '>주제</button></div></div>'
+      + '<label class="field"><span id="palab">' + (pk === 'topic' ? '주제' : '본문') + '</span><input id="paref" enterkeyhint="go" placeholder="' + (pk === 'topic' ? '예: 성화, 케노시스, 성결과 사회적 책임' : '예: 행 7:54-8:3, 빌 2:5-11, 행 7') + '" value="' + esc(f.ref || '') + '"></label>'
+      + '<div class="muted s-note" id="paprev"></div>'
+      + '<div class="field"><span>추천 주제 <span class="muted-inline" id="pasgm">누르면 위 칸이 채워집니다</span></span><div class="s-sug" id="pasug"><span class="muted">불러오는 중…</span></div></div>'
+      + '<div class="field-row s-2col">'
+      + '<label class="field"><span>목적</span><select id="papur">' + PPUR.map((x) => '<option' + (x === f.purpose ? ' selected' : '') + '>' + x + '</option>').join('') + '</select></label>'
+      + '<label class="field"><span>깊이</span><select id="padep">' + SDEP.map(([v, l, t]) => '<option value="' + v + '"' + (v === f.depth ? ' selected' : '') + '>' + l + ' (' + t + ')</option>').join('') + '</select></label>'
+      + '<label class="field"><span>연구 모델</span><select id="pamodel">' + SERVER_MODELS.map(([v, t]) => '<option value="' + v + '"' + (v === pmodel() ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>'
+      + '<label class="field"><span>언어 범위</span><select id="palang"><option value="all"' + (f.lang !== 'ko' ? ' selected' : '') + '>한국어·영어 논문</option><option value="ko"' + (f.lang === 'ko' ? ' selected' : '') + '>한국어 논문만</option></select></label>'
+      + '</div>'
+      + '<div class="field"><span>기간 <span class="muted-inline">(비우면 전체)</span></span><div class="s-yr"><input id="pay1" type="number" inputmode="numeric" placeholder="1997" value="' + esc(String(f.y1 || '')) + '"><span>~</span><input id="pay2" type="number" inputmode="numeric" placeholder="2026" value="' + esc(String(f.y2 || '')) + '"></div></div>'
+      + '<label class="field"><span>요청·청중 <span class="muted-inline">(선택)</span></span><textarea id="panote" rows="3" placeholder="예: 스데반의 용서를 중심으로. 청중은 50~70대.">' + esc(f.notes || '') + '</textarea></label>'
+      + '<div class="sstart"><div><div class="s-ai-line" id="paline"></div><button type="button" class="btn btn-primary" id="pago">논문 연구 시작</button></div><span class="muted" id="pamsg"></span></div>'
+      + '</div>'
+      + '<div class="slist-col"><div class="s-h2">지난 논문 연구</div><div id="palist"><div class="muted">불러오는 중…</div></div>'
+      + '<div class="muted s-note">논문 연구는 서재 서버에서 돌고 계정에 저장됩니다(웹 서재의 AI 논문 연구와 같은 목록).</div></div>'
+      + '</div>';
+  }
+
+  function paperStat(r) {
+    const s = (r && r.stats) || {};
+    const f = (x) => (x == null ? '0' : Number(x).toLocaleString('ko-KR'));
+    return '논문 ' + f(s.n) + '편' + ('main' in s ? ' (주 본문 ' + f(s.main) + ' · 인용 ' + f(s.cite) + ')' : '') + ', 한국어 ' + f(s.ko) + ' · 영어 ' + f(s.en) + (s.other ? ' · 기타 ' + f(s.other) : '');
+  }
+
+  function paintPapers() {
+    if (!isOwner()) { paintHome(); return; }
+    S.page = 'papers';
+    S.id = null;
+    S.j = null;
+    S.homeTouched = true;
+    S.turnsKey = '';
+    stopTimers();
+    const bar = $('#sback');
+    if (bar) { bar.hidden = false; setBack('AI 본문 연구'); bar.onclick = () => { S.id = null; paintHome(); }; }
+    const t = $('#sbar-title');
+    if (t) t.textContent = 'AI 논문 연구';
+    const body = $('#sbody');
+    body.innerHTML = papersHtml();
+    hydrate(body);
+    wireConn();
+    wireModeSeg();
+    const kind = () => (($('[data-pk].on') || {}).dataset || {}).pk === 'topic' ? 'topic' : 'passage';
+    const line = () => { const m = $('#pamodel').value; $('#paline').innerHTML = '서재 서버의 클로드 ' + (m === 'opus' ? 'Opus' : 'Sonnet') + ' 로 연구합니다' + (m === 'opus' ? ' <span class="muted-inline">(사용량이 많습니다)</span>' : ''); };
+    line();
+    const save = () => pformSave({ kind: kind(), ref: $('#paref').value.trim(), purpose: $('#papur').value, depth: $('#padep').value, lang: $('#palang').value, y1: $('#pay1').value, y2: $('#pay2').value, notes: $('#panote').value });
+    let pt = 0, seq = 0;
+    const prev = async () => {
+      const v = $('#paref').value.trim(), my = ++seq, box = $('#paprev');
+      if (!box) return;
+      if (!v) { box.textContent = ''; return; }
+      const qs = 'mode=' + (kind() === 'topic' ? 'query' : 'passage') + '&q=' + encodeURIComponent(v) + ($('#palang').value === 'ko' ? '&lang=ko' : '')
+        + ($('#pay1').value ? '&y1=' + encodeURIComponent($('#pay1').value) : '') + ($('#pay2').value ? '&y2=' + encodeURIComponent($('#pay2').value) : '') + '&limit=1';
+      let r;
+      try { r = await api('/api/papers/find?' + qs); } catch (e) { if (my === seq && $('#paprev')) $('#paprev').textContent = (e && e.message) || ''; return; }
+      if (my !== seq || !$('#paprev')) return;
+      $('#paprev').textContent = r && r.error ? r.error : '이 범위의 ' + paperStat(r);
+    };
+    const kick = () => { clearTimeout(pt); pt = setTimeout(prev, 500); };
+    $$('[data-pk]').forEach((b) => (b.onclick = () => {
+      $$('[data-pk]').forEach((x) => x.classList.toggle('on', x === b));
+      const topic = b.dataset.pk === 'topic';
+      $('#palab').textContent = topic ? '주제' : '본문';
+      $('#paref').placeholder = topic ? '예: 성화, 케노시스, 성결과 사회적 책임' : '예: 행 7:54-8:3, 빌 2:5-11, 행 7';
+      save(); kick();
+    }));
+    $('#paref').oninput = () => { save(); kick(); };
+    $('#paref').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+    ['#papur', '#padep'].forEach((k) => ($(k).onchange = save));
+    ['#pay1', '#pay2'].forEach((k) => ($(k).onchange = () => { save(); kick(); }));
+    $('#panote').oninput = save;
+    $('#pamodel').onchange = (e) => { try { localStorage.setItem(PMODEL_KEY, e.target.value); } catch (x) {} line(); };
+    // 추천 주제: 다가오는 절기·많이 다룬 본문·구세군·웨슬리안 관점 논문이 있는 주제 (언어 범위를 바꾸면 다시 셈, AI 호출 없음)
+    let sgSeq = 0;
+    const sug = async () => {
+      const my = ++sgSeq, el = $('#pasug');
+      if (!el) return;
+      let r;
+      try { r = await api('/api/papers/suggest' + ($('#palang').value === 'ko' ? '?lang=ko' : '')); } catch (e) { if (my === sgSeq && $('#pasug')) $('#pasug').innerHTML = '<span class="muted">추천 주제를 불러오지 못했습니다</span>'; return; }
+      if (my !== sgSeq || !$('#pasug')) return;
+      const it = (r && r.items) || [];
+      $('#pasgm').textContent = (r.seasons && r.seasons.length ? '다가오는 절기(' + r.seasons.join('·') + ') · ' : '') + '논문이 많이 다룬 본문 · 구세군·웨슬리안 관점 — 누르면 위 칸이 채워집니다';
+      $('#pasug').innerHTML = it.length ? it.map((x, i) => '<button type="button" class="s-sg" data-sg="' + i + '" title="' + esc(x.why || '') + '">'
+        + '<span class="s-sg-tag ' + (SGC[x.group] || '') + '">' + esc(x.tag || '') + '</span>' + (x.kind === 'topic' ? '주제 · ' : '') + esc(x.ref || '')
+        + ' <span class="n">' + esc(String(x.n == null ? '' : x.n)) + '</span></button>').join('') : '<span class="muted">추천할 주제가 없습니다</span>';
+      $$('[data-sg]', $('#pasug')).forEach((b) => (b.onclick = () => {
+        const x = it[+b.dataset.sg];
+        const k = x.kind === 'topic' ? 'topic' : 'passage';
+        const pb = $('[data-pk="' + k + '"]');
+        if (pb && !pb.classList.contains('on')) pb.click();
+        $('#paref').value = x.ref || '';
+        if (!$('#panote').value.trim() && x.note) $('#panote').value = x.note;
+        save(); prev(); $('#paref').focus();
+      }));
+    };
+    $('#palang').onchange = () => { save(); kick(); sug(); };
+    const go = async () => {
+      const ref = $('#paref').value.trim();
+      if (!ref) { $('#paref').focus(); return; }
+      const btn = $('#pago');
+      btn.disabled = true;
+      $('#pamsg').textContent = '보내는 중…';
+      save();
+      try {
+        const x = await post('/api/study/start', {
+          mode: 'papers', engine: 'server', ref, purpose: $('#papur').value, depth: $('#padep').value, notes: $('#panote').value, model: $('#pamodel').value,
+          papers: { kind: kind(), lang: $('#palang').value, y1: $('#pay1').value, y2: $('#pay2').value },
+        });
+        if (x && x.ok) { $('#pamsg').textContent = ''; openView(x.id); } else { $('#pamsg').textContent = (x && x.error) || '시작하지 못했습니다'; btn.disabled = false; }
+      } catch (e) { $('#pamsg').textContent = (e && e.message) || '서재 서버에 연결하지 못했습니다'; btn.disabled = false; }
+    };
+    $('#pago').onclick = go;
+    prev();
+    sug();
+    loadPapersList();
+  }
+
+  async function loadPapersList() {
+    const box = $('#palist');
+    if (!box) return;
+    let r;
+    try { r = await api('/api/study/list'); } catch (e) { box.innerHTML = '<div class="callout err">' + esc((e && e.message) || '목록을 불러오지 못했습니다') + '</div>'; return; }
+    const items = ((r && r.items) || []).filter((x) => x.mode === 'papers');
+    if (!box.isConnected) return;
+    if (!items.length) { box.innerHTML = '<div class="empty"><span class="empty-ico">' + ico('file-text', 32) + '</span><p>아직 논문 연구가 없습니다.</p></div>'; hydrate(box); return; }
+    box.innerHTML = '<div class="scard">' + items.map((x) => {
+      const st = SSTAT[x.status] || [x.status, ''];
+      const meta = [x.purpose, depthLabel(x.depth), String(x.created || '').slice(5, 16), x.model === 'opus' ? 'Opus' : 'Sonnet', (x.turns > 1 ? '이어서 묻기 ' + (x.turns - 1) + '번' : '')].filter(Boolean).join(' · ');
+      return '<div class="list-row srow" data-open="' + esc(x.id) + '"><div class="srow-t"><span class="row-title">' + esc(x.ref) + '</span></div>'
+        + '<div class="row-sub">' + esc(meta) + '</div><div class="srow-r"><span class="chip chip-sm st-' + esc(st[1]) + '">' + esc(st[0]) + '</span></div></div>';
+    }).join('') + '</div>';
+    $$('[data-open]', box).forEach((el) => (el.onclick = () => openView(el.dataset.open)));
   }
 
   function wireConn() {
@@ -948,6 +1171,7 @@
         cats, sermon_options: srGet(),
       };
       if (smyOn()) base.my_sermons = await myPack(r);
+      base.paper_ref = prSend();
       let body;
       if (e.kind === 'webkey') {
         // 회원·게스트: 웹판과 같은 본문(ai 안에 provider·model·key·save).
@@ -997,7 +1221,8 @@
     }
     box.innerHTML = '<div class="scard">' + items.map((x) => {
       const st = SSTAT[x.status] || [x.status, ''];
-      const meta = [x.purpose, depthLabel(x.depth), String(x.created || '').slice(5, 16), (x.turns > 1 ? '이어서 묻기 ' + (x.turns - 1) + '번' : '')]
+      const meta = [x.purpose, depthLabel(x.depth), String(x.created || '').slice(5, 16), (x.model === 'opus' ? 'Opus' : ''),
+        (x.mode === 'papers' ? '논문 연구' : ''), (x.paper_ref ? '논문 참고' : ''), (x.turns > 1 ? '이어서 묻기 ' + (x.turns - 1) + '번' : '')]
         .filter(Boolean).join(' · ');
       return '<div class="list-row srow" data-open="' + esc(x.id) + '">'
         + '<div class="srow-t"><span class="row-title">' + esc(x.ref) + '</span><span class="chip chip-sm ssrc">' + (x.src === 'app' ? '앱' : '웹') + '</span></div>'
@@ -1080,7 +1305,15 @@
     const cats = (j.cats && j.cats.length)
       ? '<div>참고 자료: ' + j.cats.map((c) => esc(((S.cats || []).find((x) => x.id === c) || { name: c }).name)).join(', ') + '</div>'
       : '';
-    return '<div>' + meta + '</div>' + cats;
+    // 논문 연구·논문 참고·Opus 표시 (웹판 연구 머리와 같은 말)
+    const p = j.papers || {};
+    const chips = [
+      j.mode === 'topic' ? '<span class="chip chip-sm">주제 연구</span>' : '',
+      j.mode === 'papers' ? '<span class="chip chip-sm s-chip-pa">논문 연구 · ' + esc(prLabel(p)) + (p.y1 || p.y2 ? ' · ' + esc(String(p.y1 || '')) + '~' + esc(String(p.y2 || '')) : '') + '</span>' : '',
+      j.paper_ref ? '<span class="chip chip-sm s-chip-pa">논문 참고 · ' + esc(prLabel(j.paper_ref)) + '</span>' : '',
+      (j.claude_model === 'opus' || j.model === 'opus') ? '<span class="chip chip-sm">Opus</span>' : '',
+    ].filter(Boolean).join(' ');
+    return (chips ? '<div class="s-chips">' + chips + '</div>' : '') + '<div>' + meta + '</div>' + cats;
   }
 
   function viewHtml(j) {
@@ -1227,7 +1460,8 @@
 
   function wireViewActions() {
     const back = $('#sback');
-    if (back) back.onclick = () => { S.id = null; paintHome(); };
+    if (back) back.onclick = () => { const pa = S.j && S.j.mode === 'papers'; S.id = null; if (pa) paintPapers(); else paintHome(); };
+    setBack(S.j && S.j.mode === 'papers' ? 'AI 논문 연구' : 'AI 본문 연구');
     const del = $('#sdel');
     if (del) del.onclick = async () => {
       if (!confirm('이 연구를 삭제할까요?')) return;
@@ -1297,10 +1531,15 @@
     box.querySelectorAll('[data-retry]').forEach((b) => (b.onclick = async () => {
       const j = S.j;
       try {
-        const r = await post('/api/study/start', {
-          ref: j.ref, purpose: j.purpose, depth: j.depth, notes: j.notes, cats: j.cats,
+        // 논문 연구는 서재 서버에서만(관리자), 고른 모델 그대로. 논문 참고는 켠 범위 그대로 다시 보낸다.
+        const r = await post('/api/study/start', j.mode === 'papers' ? {
+          mode: 'papers', engine: 'server', ref: j.ref, purpose: j.purpose, depth: j.depth, notes: j.notes, papers: j.papers,
+          model: j.claude_model === 'opus' ? 'opus' : 'sonnet',
+        } : {
+          ref: j.ref, mode: j.mode === 'topic' ? 'topic' : undefined, purpose: j.purpose, depth: j.depth, notes: j.notes, cats: j.cats,
           sermon_options: j.sermon_options, engine: (j.engine || S.eng), model: j.model || S.model,
           my_sermons: (j.my_sermons && j.my_sermons.length) ? await myPack(j.ref) : [],
+          paper_ref: j.paper_ref ? Object.assign({}, j.paper_ref, { on: true }) : null,
         });
         if (r && r.ok) openView(r.id);
       } catch (e) { toast('다시 시작하지 못했습니다'); }
@@ -1782,6 +2021,7 @@
     try {
       await refreshAccount();
       if (S.page === 'home') { paintHome(true); loadPref(); }
+      else if (S.page === 'papers') paintPapers();
     } catch (e) { /* 화면이 아직 없으면 다음에 열 때 반영된다 */ }
   });
 
@@ -1813,6 +2053,7 @@
       if (!S.booted) await boot();
       if (S.id) await openView(S.id);
       else if (!S.id && !S.homeTouched && S.lastId) { const ok = await openView(S.lastId); if (!ok) { S.id = null; S.lastId = ''; try { localStorage.removeItem(LAST_KEY); } catch (e) {} paintHome(); } S.homeTouched = true; }
+      else if (S.page === 'papers' && isOwner()) paintPapers();
       else paintHome();
       loadPref();
       loadList();

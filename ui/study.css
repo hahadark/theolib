@@ -66,6 +66,35 @@
 #view-study #smybox .scchips{align-items:center}
 #view-study #smybox .lnk{font-size:12px;margin-left:var(--s1)}
 #view-study .smy-note{margin:0 0 var(--s2) calc(64px + var(--s2))}
+/* 논문 참고 칩과 범위 */
+#view-study #sprbox .scchips{align-items:center}
+#view-study #sprbox select{width:auto;height:30px;font-size:12.5px}
+
+/* 본문 연구 | 논문 연구 (관리자) */
+#view-study .s-titlerow{display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap}
+#view-study .s-titlerow .s-h1{flex:1 1 auto}
+#view-study .s-modes{flex:none}
+#view-study .s-pk{align-self:flex-start}
+#view-study .s-yr{display:flex;align-items:center;gap:var(--s2)}
+#view-study .s-yr input{width:96px}
+/* 추천 주제 */
+#view-study .s-sug{display:flex;flex-wrap:wrap;gap:6px}
+#view-study .s-sg{
+  display:inline-flex;align-items:center;gap:6px;height:auto;min-height:30px;padding:4px 10px 4px 4px;
+  border:1px solid var(--line2);border-radius:999px;background:var(--paper);color:var(--fg);
+  font-size:13px;font-weight:400;line-height:1.4;text-align:left;
+}
+#view-study .s-sg:hover{background:var(--acc-soft)}
+#view-study .s-sg .n{font-size:11.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+#view-study .s-sg-tag{
+  display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;
+  background:var(--acc-soft);color:var(--acc);white-space:nowrap;
+}
+#view-study .s-sg-tag.s-sg-season{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+#view-study .s-sg-tag.s-sg-sa{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+/* 연구 머리의 논문 연구·논문 참고·Opus 표시 */
+#view-study .s-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:var(--s1)}
+#view-study .s-chip-pa{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,transparent);background:color-mix(in srgb,var(--warn) 9%,transparent)}
 
 /* 지난 연구 */
 #view-study .slist-col{min-width:0;display:flex;flex-direction:column;gap:var(--s2)}

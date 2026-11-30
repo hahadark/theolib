@@ -124,6 +124,95 @@ pub fn my_sermons_block(items: &serde_json::Value) -> String {
     s.join("\n")
 }
 
+/// 논문 참고(서재 서버 study.py `_clean_paper_ref` 와 같은 꼴): `{"on": true, "lang": "ko"|"all"}` 또는 'ko'/'all' 글자 →
+/// `{"lang": "ko"|"all"}`, 끄면 Null.
+pub fn clean_paper_ref(v: Option<&serde_json::Value>) -> serde_json::Value {
+    let Some(v) = v else { return serde_json::Value::Null };
+    let (on, lang) = match v {
+        serde_json::Value::String(s) => (["ko", "all", "1", "on"].contains(&s.as_str()), s.as_str()),
+        serde_json::Value::Object(o) => (o.get("on").and_then(|b| b.as_bool()).unwrap_or(false), o.get("lang").and_then(|l| l.as_str()).unwrap_or("all")),
+        _ => (false, ""),
+    };
+    if !on {
+        return serde_json::Value::Null;
+    }
+    json!({"lang": if lang == "ko" { "ko" } else { "all" }})
+}
+
+/// 논문 참고를 켰을 때 더 주는 도구 횟수 (서버 max_steps 에 더할 값, API 엔진의 로컬 단계 한도에 더할 값).
+/// 서버 쪽은 서버 PAPER_REF_TURNS(6/8/10)와 같고, 로컬 한도(14/24/36)에는 그 비율만큼 더한다.
+pub fn paper_ref_extra(depth: &str) -> (u32, u32) {
+    match depth {
+        "quick" => (6, 3),
+        "deep" => (10, 5),
+        _ => (8, 4),
+    }
+}
+
+/// 논문 참고 덩어리(서버 지시문을 받지 못했을 때 쓰는 대체본). 서버 study.py paper_ref_block 을 옮김. 끄면 빈 문자열.
+pub fn paper_ref_block(paper_ref: &serde_json::Value, depth: &str, follow: bool) -> String {
+    let Some(lang) = paper_ref.get("lang").and_then(|l| l.as_str()) else { return String::new() };
+    let ko = lang == "ko";
+    let scope = if ko { "한국어 논문만" } else { "한국어·영어 논문" };
+    let lang_rule = if ko { " 한국어 논문만 쓰므로 find_papers 에 lang=\"ko\" 를 꼭 넣고, 영어 논문은 찾거나 읽거나 인용하지 않는다." } else { "" };
+    let link = "[저자, 「논문 제목」, 《학술지》 권(호), 학술지 쪽](#/read/<book_id>/<PDF 쪽 숫자>)  예: [홍길동, 「제목」, 《구약논단》 37(2), 156쪽](#/read/pa0123456789/3)\n   링크 끝에는 숫자만 쓴다('p.' 를 붙이지 않음). 링크의 쪽은 도구 결과의 p.N(PDF 쪽), 글로 밝히는 쪽은 도구 결과의 '학술지 N쪽'이다. 학술지 쪽을 모르면 'PDF N쪽'이라고 쓴다.";
+    if follow {
+        return format!("[논문 참고] 이 연구는 공개 학술 논문({scope})도 함께 참고한다. 논문을 더 찾을 때는 find_papers, 읽을 때는 read_pages.{lang_rule} 실제로 읽은 논문만 인용하고, 논문 출처 링크 형식은 같다: {link}");
+    }
+    let n = match depth {
+        "quick" => "1~2편",
+        "deep" => "3~5편",
+        _ => "2~3편",
+    };
+    let mut s = vec![
+        format!("[논문 참고] 이번 연구는 '논문 참고'를 켰다. 서재의 주석·설교 등과 함께 공개 학술 논문({scope})도 참고한다."),
+        format!("1. find_papers(passage=본문)으로(장 전체와 절 범위를 함께) 논문을 찾는다. 결과 맨 위 줄의 편수 통계(주 본문·인용, 한국어·영어)를 본다.{lang_rule}"),
+        format!("2. 이 본문을 주로 다룬 논문, 서로 입장이 다른 논문, '구세군' 또는 '웨슬리안·성결' 표시가 있는 논문을 고루 골라 {n}을 read_pages 로 실제로 읽는다(서론의 문제 제기, 해당 본문 주해, 결론)."),
+        "3. read_pages 로 실제로 읽은 논문만 인용하거나 입장을 요약한다. 찾기 결과의 요약만 본 논문은 '찾았지만 읽지 못한 논문'에만 적는다. 서지·인용을 지어내지 않는다(도구 결과에 나온 저자·제목·학술지·권호·연도·쪽만 쓴다).".to_string(),
+        format!("4. 논문 출처 링크 형식: {link}"),
+    ];
+    if !ko {
+        s.push("5. 영어 논문 인용은 원문을 그대로 쓰고 바로 아래 줄에 한국어 뜻을 단다.".to_string());
+    }
+    s.push("- 논문은 주석·설교를 대신하지 않고 보탠다. 해설·쟁점에서 논문의 해석이 주석과 같거나 다른 곳을 짚고, 구세군·웨슬리안 관점 논문의 통찰은 [구세군·웨슬리안] 표시를 붙인다.".to_string());
+    s.push("- 보고서 맨 끝('참고한 자료' 다음)에 '## 참고한 논문' 절을 둔다: '### 읽은 논문' (서지 꼴: 저자, 「제목」, 《학술지》 권(호) (연도): 쪽. 과 링크), '### 찾았지만 읽지 못한 논문'. 이 범위에서 맞는 논문을 찾지 못했으면 '이 범위의 논문에서는 찾지 못함'이라고 쓴다.".to_string());
+    s.join("\n")
+}
+
+/// 링크 쪽 앞의 'p.' 를 지운다(`(#/read/<id>/p.3)` → `(#/read/<id>/3)`). 서버 run_turn 의 논문 참고 바로잡기와 같다.
+pub fn fix_paper_links(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut rest = md;
+    while let Some(i) = rest.find("(#/") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let end = tail.find(')').unwrap_or(tail.len());
+        let inner = &tail[..end];
+        out.push_str(fix_one_link(inner).as_deref().unwrap_or(inner));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn fix_one_link(inner: &str) -> Option<String> {
+    let body = inner.strip_prefix("(#/")?;
+    let (kind, after) = body.split_once('/')?;
+    if kind != "read" && kind != "view" {
+        return None;
+    }
+    let (id, page) = after.split_once('/')?;
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    let p = page.strip_prefix('p')?;
+    let p = p.strip_prefix('.').unwrap_or(p).trim_start();
+    if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("(#/{kind}/{id}/{p}"))
+}
+
 /// images=false 이면 SYSTEM 의 원본 그림 문장을 원어 자료 확인 문장으로 바꾼다.
 fn system_for(images: bool) -> String {
     if images {
@@ -137,7 +226,13 @@ fn system_for(images: bool) -> String {
 }
 
 /// 첫 turn 사용자 지시(sources_block 없이).
+#[cfg(test)]
 fn build_first_prompt(ref_: &str, purpose: &str, depth: &str, notes: &str, my: &str) -> String {
+    build_first_prompt_pr(ref_, purpose, depth, notes, my, "")
+}
+
+/// 첫 turn 사용자 지시 + 논문 참고 덩어리(pr, 없으면 빈 문자열).
+fn build_first_prompt_pr(ref_: &str, purpose: &str, depth: &str, notes: &str, my: &str, pr: &str) -> String {
     let info = crate::study::depth_info(depth);
     let mut s = vec![
         format!("[연구할 본문] {ref_}"),
@@ -149,6 +244,9 @@ fn build_first_prompt(ref_: &str, purpose: &str, depth: &str, notes: &str, my: &
     }
     if !my.is_empty() {
         s.push(my.to_string());
+    }
+    if !pr.is_empty() {
+        s.push(pr.to_string());
     }
     s.push(REPORT.replace("{ref}", ref_).replace("{purpose}", purpose));
     s.push(CHOICES_NOTE.to_string());
@@ -176,6 +274,8 @@ pub struct Prompts {
     pub user: String,
     pub max_steps: u32,
     pub from_server: bool,
+    /// API 엔진의 로컬 단계 한도(깊이별 14/24/36, 논문 참고를 켰으면 조금 더).
+    pub local_limit: u32,
 }
 
 /// 서버에서 지시문을 받는다. 로그인 안 됨·404·503·연결 실패면 내장 대체본.
@@ -188,6 +288,17 @@ pub fn get(home: &Home, ref_: &str, purpose: &str, depth: &str, notes: &str, q: 
 /// 서버 지시문에는 그대로 넘겨 서버가 넣게 하고, 대체본에는 [`my_sermons_block`] 을 넣는다. 이어 묻기에는 넣지 않는다.
 #[allow(clippy::too_many_arguments)]
 pub fn get_with(home: &Home, ref_: &str, purpose: &str, depth: &str, notes: &str, q: Option<&str>, prev_md: Option<&str>, images: bool, my_sermons: Option<&serde_json::Value>, on_info: &mut dyn FnMut(&str)) -> Result<Prompts, String> {
+    get_full(home, ref_, purpose, depth, notes, q, prev_md, images, my_sermons, &serde_json::Value::Null, on_info)
+}
+
+/// [`get_with`] 에 논문 참고([`clean_paper_ref`] 로 정리한 값, 끄면 Null)를 더한 것.
+/// 서버 지시문에는 `{"on": true, "lang": …}` 로 넘겨 서버가 [논문 참고] 덩어리와 늘어난 max_steps 를 주게 하고,
+/// 대체본에는 [`paper_ref_block`] 을 넣는다. 이어 묻기에도 넣는다(서버와 같게).
+#[allow(clippy::too_many_arguments)]
+pub fn get_full(home: &Home, ref_: &str, purpose: &str, depth: &str, notes: &str, q: Option<&str>, prev_md: Option<&str>, images: bool, my_sermons: Option<&serde_json::Value>, paper_ref: &serde_json::Value, on_info: &mut dyn FnMut(&str)) -> Result<Prompts, String> {
+    let paper_on = paper_ref.get("lang").and_then(|l| l.as_str()).is_some();
+    let (extra_server, extra_local) = if paper_on { paper_ref_extra(depth) } else { (0, 0) };
+    let local_limit = crate::study::depth_info(depth).3 + extra_local;
     let my = if q.is_none() { my_sermons.cloned().unwrap_or(json!([])) } else { json!([]) };
     let st = crate::web::status(home);
     if st.logged_in {
@@ -202,15 +313,17 @@ pub fn get_with(home: &Home, ref_: &str, purpose: &str, depth: &str, notes: &str
             "my_sermons": my,
             "q": q,
             "prev_md": prev_md,
+            "paper_ref": if paper_on { json!({"on": true, "lang": paper_ref["lang"]}) } else { serde_json::Value::Null },
         });
         match crate::web::api(home, "POST", "/api/study/appprompt", Some(&req)) {
             Ok(out) if out.status == 200 && out.body.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
-                let max_steps = out.body.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(24) as u32;
+                let max_steps = out.body.get("max_steps").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(24 + extra_server);
                 return Ok(Prompts {
                     system: out.body.get("system").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     user: out.body.get("user").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     max_steps,
                     from_server: true,
+                    local_limit,
                 });
             }
             Ok(out) if out.status == 403 => {
@@ -224,14 +337,22 @@ pub fn get_with(home: &Home, ref_: &str, purpose: &str, depth: &str, notes: &str
     }
     on_info("서재 서버에서 지시문을 받지 못해 앱에 든 기본 지시문으로 연구합니다(참고 자료 목록 없음).");
     let user = match q {
-        None => build_first_prompt(ref_, purpose, depth, notes, &my_sermons_block(&my)),
-        Some(qq) => build_ask_prompt(ref_, purpose, qq, prev_md.unwrap_or("")),
+        None => build_first_prompt_pr(ref_, purpose, depth, notes, &my_sermons_block(&my), &paper_ref_block(paper_ref, depth, false)),
+        Some(qq) => {
+            let mut u = build_ask_prompt(ref_, purpose, qq, prev_md.unwrap_or(""));
+            if paper_on {
+                u.push_str("\n\n");
+                u.push_str(&paper_ref_block(paper_ref, depth, true));
+            }
+            u
+        }
     };
     Ok(Prompts {
         system: system_for(images),
         user,
-        max_steps: crate::study::depth_info(depth).2,
+        max_steps: crate::study::depth_info(depth).2 + extra_server,
         from_server: false,
+        local_limit,
     })
 }
 
@@ -269,5 +390,33 @@ mod my_tests {
         let p = build_first_prompt("행 6:8-15", "금요기도회 설교", "normal", "", &b);
         assert!(p.find("[이용자 본인의 지난 설교").unwrap() < p.find("[보고서 틀]").unwrap());
         assert!(!build_first_prompt("행 6", "금요기도회 설교", "normal", "", "").contains("내 설교"));
+    }
+
+    #[test]
+    fn paper_ref_clean_block_links() {
+        assert_eq!(clean_paper_ref(None), serde_json::Value::Null);
+        assert_eq!(clean_paper_ref(Some(&json!({"on": false, "lang": "ko"}))), serde_json::Value::Null);
+        assert_eq!(clean_paper_ref(Some(&json!({"on": true, "lang": "ko"}))), json!({"lang": "ko"}));
+        assert_eq!(clean_paper_ref(Some(&json!({"on": true, "lang": "en"}))), json!({"lang": "all"}));
+        assert_eq!(clean_paper_ref(Some(&json!("all"))), json!({"lang": "all"}));
+        assert_eq!(clean_paper_ref(Some(&json!("off"))), serde_json::Value::Null);
+
+        let ko = paper_ref_block(&json!({"lang": "ko"}), "deep", false);
+        assert!(ko.starts_with("[논문 참고]"));
+        assert!(ko.contains("find_papers") && ko.contains("lang=\"ko\"") && ko.contains("3~5편") && ko.contains("## 참고한 논문"));
+        assert!(!ko.contains("한국어 뜻"));
+        let all = paper_ref_block(&json!({"lang": "all"}), "normal", false);
+        assert!(all.contains("한국어·영어 논문") && all.contains("한국어 뜻") && !all.contains("lang=\"ko\""));
+        assert!(paper_ref_block(&json!({"lang": "all"}), "normal", true).contains("find_papers"));
+        assert_eq!(paper_ref_block(&serde_json::Value::Null, "normal", false), "");
+
+        let p = build_first_prompt_pr("행 7", "주일 설교", "normal", "", "", &all);
+        assert!(p.find("[논문 참고]").unwrap() < p.find("[보고서 틀]").unwrap());
+
+        assert_eq!(
+            fix_paper_links("[a](#/read/pa0123456789/p.3) [b](#/read/abc/p 12) [c](#/view/x/4) (#/read/x/pp) [d](#/read/x/p.) [e](#/plan/x/p.3)"),
+            "[a](#/read/pa0123456789/3) [b](#/read/abc/12) [c](#/view/x/4) (#/read/x/pp) [d](#/read/x/p.) [e](#/plan/x/p.3)"
+        );
+        assert_eq!(paper_ref_extra("quick"), (6, 3));
     }
 }

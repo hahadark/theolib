@@ -502,7 +502,7 @@ pub struct ApiOut {
 }
 
 /// 허용 경로 목록. `/api/study/` 는 접두사, 나머지는 정확히 일치. `?` 앞부분으로 판정.
-const ALLOWED: [&str; 21] = [
+const ALLOWED: [&str; 23] = [
     "/api/me",
     "/api/me/sermons",
     "/api/me/mcp",
@@ -526,6 +526,9 @@ const ALLOWED: [&str; 21] = [
     "/api/me/basket",
     // 주석 글 AI 보정본 나누기(올리기·받기)
     "/api/fix/",
+    // 논문: 본문 연구의 논문 참고 편수, AI 논문 연구의 미리 보기·추천 주제 (공개 범위는 서재 서버가 계정마다 정함)
+    "/api/papers/find",
+    "/api/papers/suggest",
 ];
 
 pub fn allowed_path(path: &str) -> bool {
@@ -652,6 +655,9 @@ mod tests {
         assert!(!allowed_path("/api//me"));
         assert!(!allowed_path("/etc/passwd"));
         assert!(!allowed_path("/api/other"));
+        assert!(allowed_path("/api/papers/find?mode=passage&limit=1&q=x"));
+        assert!(allowed_path("/api/papers/suggest?lang=ko"));
+        assert!(!allowed_path("/api/papers/detail"));
         // .. 은 쿼리에도 막는다
         assert!(!allowed_path("/api/pages?x=../etc"));
     }

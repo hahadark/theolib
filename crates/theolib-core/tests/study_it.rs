@@ -1671,3 +1671,72 @@ fn my_sermons_in_builtin_prompt_first_turn_only() {
     let p3 = study::prompt::get(&home, "행 6:8-15", "금요기도회 설교", "quick", "", None, None, false, &mut |_| {}).unwrap();
     assert!(!p3.user.contains("내 설교"));
 }
+
+// 논문 참고: 켜면 서버 appprompt 에 {on, lang} 이 가고(이어 묻기에도), 연구 기록에 정리해 담기며,
+// API 엔진의 로컬 단계 한도가 깊이별로 조금 는다. 서버가 max_steps 를 늘려 주어도 깊이를 거꾸로 세지 않는다.
+#[test]
+fn paper_ref_goes_to_appprompt_and_job() {
+    let _g = lock_env();
+    unsafe { std::env::set_var("THEOLIB_KEYSTORE", "file") };
+    let srv = FakeServer::start();
+    unsafe { std::env::set_var("THEOLIB_WEB_BASE", &srv.base) };
+    let t = tempfile::tempdir().unwrap();
+    let home = home_at(&t);
+
+    srv.queue("/login", redirect_resp(303, "/", "th_sess=abc123; Path=/; HttpOnly"));
+    srv.queue("/api/me/mcp", json_resp(200, r#"{"url":"https://example.com/mcp/TOKEN"}"#));
+    srv.queue("/api/me", json_resp(200, r#"{"user":"admin","role":"special","owner":true}"#));
+    theolib_core::web::login(&home, "admin", "pw").unwrap();
+
+    let pr = study::prompt::clean_paper_ref(Some(&serde_json::json!({"on": true, "lang": "ko"})));
+    srv.queue("/api/study/appprompt", json_resp(200, r#"{"ok":true,"system":"SYS","user":"USR","max_steps":63,"paper_ref":{"lang":"ko"}}"#));
+    let p = study::prompt::get_full(&home, "행 7", "주일 설교", "normal", "", None, None, false, None, &pr, &mut |_| {}).unwrap();
+    assert!(p.from_server);
+    assert_eq!(p.max_steps, 63);
+    assert_eq!(p.local_limit, 24 + 4, "보통 깊이 + 논문 참고");
+    let j: serde_json::Value = serde_json::from_str(&srv.body_of("/api/study/appprompt").unwrap()).unwrap();
+    assert_eq!(j["paper_ref"], serde_json::json!({"on": true, "lang": "ko"}));
+
+    srv.queue("/api/study/appprompt", json_resp(200, r#"{"ok":true,"system":"SYS","user":"USR2","max_steps":63}"#));
+    study::prompt::get_full(&home, "행 7", "주일 설교", "normal", "", Some("더"), Some("앞"), false, None, &pr, &mut |_| {}).unwrap();
+    let j2: serde_json::Value = serde_json::from_str(&srv.last_body_of("/api/study/appprompt").unwrap()).unwrap();
+    assert_eq!(j2["paper_ref"]["lang"], "ko");
+
+    // 끄면 null, 한도는 그대로
+    srv.queue("/api/study/appprompt", json_resp(200, r#"{"ok":true,"system":"SYS","user":"USR","max_steps":55}"#));
+    let p0 = study::prompt::get_with(&home, "행 7", "주일 설교", "normal", "", None, None, false, None, &mut |_| {}).unwrap();
+    assert_eq!(p0.local_limit, 24);
+    let j0: serde_json::Value = serde_json::from_str(&srv.last_body_of("/api/study/appprompt").unwrap()).unwrap();
+    assert!(j0["paper_ref"].is_null());
+
+    // 연구 기록
+    let (code, body) = study::job::start(&home, &serde_json::json!({"ref": "행 7", "engine": "deepseek", "paper_ref": {"on": true, "lang": "all"}}));
+    assert_eq!(code, 200, "{body}");
+    let rec = study::job::get(&home, body["id"].as_str().unwrap()).unwrap();
+    assert_eq!(rec["paper_ref"], serde_json::json!({"lang": "all"}));
+    let (_, b2) = study::job::start(&home, &serde_json::json!({"ref": "막 2:18", "engine": "deepseek", "paper_ref": null}));
+    assert!(study::job::get(&home, b2["id"].as_str().unwrap()).unwrap()["paper_ref"].is_null());
+    let list = study::job::list(&home);
+    assert!(list["items"].as_array().unwrap().iter().any(|x| x["paper_ref"]["lang"] == "all"));
+}
+
+// 서버 지시문을 못 받으면 대체 지시문에 [논문 참고] 덩어리가 들어간다(이어 묻기에는 짧은 것).
+#[test]
+fn paper_ref_in_builtin_prompt() {
+    let _g = lock_env();
+    unsafe { std::env::set_var("THEOLIB_KEYSTORE", "file") };
+    let srv = FakeServer::start();
+    unsafe { std::env::set_var("THEOLIB_WEB_BASE", &srv.base) };
+    let t = tempfile::tempdir().unwrap();
+    let home = home_at(&t);
+    let pr = serde_json::json!({"lang": "all"});
+    let p = study::prompt::get_full(&home, "행 7", "주일 설교", "deep", "", None, None, false, None, &pr, &mut |_| {}).unwrap();
+    assert!(!p.from_server);
+    assert!(p.user.contains("[논문 참고] 이번 연구는") && p.user.contains("## 참고한 논문"));
+    assert_eq!(p.max_steps, 90 + 10);
+    assert_eq!(p.local_limit, 36 + 5);
+    let p2 = study::prompt::get_full(&home, "행 7", "주일 설교", "deep", "", Some("더"), Some("앞"), false, None, &pr, &mut |_| {}).unwrap();
+    assert!(p2.user.contains("[논문 참고] 이 연구는"));
+    let p3 = study::prompt::get(&home, "행 7", "주일 설교", "deep", "", None, None, false, &mut |_| {}).unwrap();
+    assert!(!p3.user.contains("[논문 참고]"));
+}
