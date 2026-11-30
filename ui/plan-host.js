@@ -44,6 +44,14 @@
     return r.body || {};
   }
 
+  const isApp = (id) => String(id || '').startsWith('app-');
+  // 오류 응답도 그대로 돌려준다(호출한 쪽이 ok·error·need_key 를 본다).
+  async function webPost(path, body) {
+    const r = await invoke('web_api', { method: 'POST', path, body });
+    if (r.status === 401) throw new Error('로그인이 필요합니다');
+    return (r.body && typeof r.body === 'object') ? r.body : { ok: r.status < 400 };
+  }
+
   const lsGet = (k) => { try { return JSON.parse(localStorage.getItem(k) || '[]') || []; } catch (e) { return []; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
 
@@ -122,6 +130,64 @@
       return { ok: true };
     },
 
+    // ---- 연구 가져오기·연구 → 설계도 (웹 sermon-plan-host 와 같은 이름, 2026-11-30)
+    // 앱에서 돌린 연구(app-…)는 이 PC 기록, 그 밖은 서재 계정의 연구(로그인했을 때만).
+    async hasPlan(id) {
+      if (await remote()) {
+        const r = await invoke('web_api', { method: 'GET', path: '/api/me/plans/' + encodeURIComponent(id), body: null });
+        if (r.status === 404) return false;
+        if (r.status >= 400) throw new Error(`서재 응답 ${r.status}`);
+        return !!(r.body && r.body.plan);
+      }
+      return lsGet(LS_PLANS).some((p) => p.id === id);
+    },
+    async listStudies(ref) {
+      let app = [], web = [];
+      try { app = ((await invoke('study_list', { near: ref || '' })) || {}).items || []; } catch (e) { app = []; }
+      let st = null;
+      try { st = await invoke('web_status'); } catch (e) { st = null; }
+      if (st && st.logged_in) {
+        // 집 PC 서버가 바쁘면(색인 중 등) 오래 걸린다: 12초까지만 기다리고 이 PC의 연구만이라도 보여 준다.
+        const late = new Promise((res) => setTimeout(() => res(null), 12000));
+        try {
+          const r = await Promise.race([api('GET', '/api/study/list' + (ref ? '?ref=' + encodeURIComponent(ref) : '')), late]);
+          web = (r && r.items) || [];
+          if (!r) toast('서재 서버가 늦어 이 PC의 연구만 보여 드립니다');
+        } catch (e) { web = []; }
+      }
+      return app.concat(web.filter((x) => !String(x.id || '').startsWith('app-')));
+    },
+    async getStudy(id) {
+      if (isApp(id)) {
+        const j = await invoke('study_get', { id });
+        if (!j) throw new Error('없는 연구입니다');
+        return j;
+      }
+      return api('GET', '/api/study/get?id=' + encodeURIComponent(id));
+    },
+    async studyPlan(id, o) {
+      const body = { id, plan_id: (o && o.plan_id) || '' };
+      if (isApp(id)) {
+        const out = await invoke('study_plan', { d: body });
+        const r = (out && out.body) || {};
+        if (out && out.status >= 400 && !r.error) r.error = '설계도를 맡기지 못했습니다';
+        return r;
+      }
+      let r = await webPost('/api/study/plan', body);
+      if (r && !r.ok && r.need_key) {
+        const k = window.prompt('AI 키가 만료됐습니다. API 키를 다시 넣어 주세요');
+        if (!k) return { ok: false, error: '키를 넣지 않아 그만두었습니다' };
+        body.ai = { key: k.trim() };
+        r = await webPost('/api/study/plan', body);
+      }
+      return r || { ok: false };
+    },
+    async studyPlanSaved(id, ti, planId) {
+      const d = { id, ti, plan_id: planId };
+      if (isApp(id)) { const out = await invoke('study_plan_saved', { d }); return (out && out.body) || { ok: false }; }
+      return webPost('/api/study/plan_saved', d);
+    },
+
     openLink(link) {
       if (!link) return;
       if (link.t === 'ref' && link.bk) {
@@ -164,6 +230,14 @@
     if (!root || !window.SermonPlan) return;
     if (!view) view = window.SermonPlan.mount(root, host);
   }
+  // 설계도 하나를 바로 연다(AI 연구 화면의 '설계도 열기')
+  function open(id) {
+    showView('plan');
+    show();
+    if (view && id) view.open(id);
+  }
+  // AI 연구 화면이 부른다: 연구의 설계도 차례를 저장소에 넣는다(이미 넣었으면 그대로)
+  const fromStudy = (job, ti, opt) => window.SermonPlan.fromStudy(host, job, ti, opt);
 
   // ---- 고른 글이 어떤 자료인지(출처·종류·돌아갈 자리)
   function resolve(node) {
@@ -222,5 +296,5 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 
-  window.PlanHost = { show, host };
+  window.PlanHost = { show, open, fromStudy, host };
 })();

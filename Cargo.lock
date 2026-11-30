@@ -4257,6 +4257,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "keyring",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

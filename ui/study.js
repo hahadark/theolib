@@ -122,7 +122,7 @@
   function studyName(path) { return path.split('?')[0].replace('/api/study/', ''); }
 
   function isLocalStudy(path, opts) {
-    if (!/^\/api\/study\/(start|ask|stop|delete|get|list)/.test(path)) return false;
+    if (!/^\/api\/study\/(start|ask|stop|delete|get|list|plan|plan_saved)(\?|$)/.test(path)) return false;
     const name = studyName(path);
     const body = (opts && opts.body) || {};
     if (name === 'get') {
@@ -149,7 +149,7 @@
       if (!j) throw new Error('없는 연구입니다.');
       return j;
     }
-    const cmd = { start: 'study_start', ask: 'study_ask', stop: 'study_stop', delete: 'study_delete' }[name];
+    const cmd = { start: 'study_start', ask: 'study_ask', stop: 'study_stop', delete: 'study_delete', plan: 'study_plan', plan_saved: 'study_plan_saved' }[name];
     const out = await invoke(cmd, { d: opts.body || {} });
     const body = (out && out.body) || {};
     if (out && out.status === 401) throw new Error(body.error || '로그인이 풀렸습니다. 다시 로그인해 주세요.');
@@ -814,6 +814,13 @@
   }
 
   // ------------------------------------------------------------ 홈(양식)
+  // 연구가 끝나면 같은 AI가 설교 설계도도 쓰게 한다(웹 '연구가 끝나면 설교 설계도도 만들기'와 같음, 2026-11-30)
+  function mkPlanHtml(id) {
+    return '<label class="ck s-mkplan"><input type="checkbox" id="' + id + '"> 연구가 끝나면 설교 설계도도 만들기 '
+      + '<span class="muted-inline">(같은 AI가 연구 내용으로 서론·대지·결론을 채워 \'설계도\'에 새 설계도로 넣습니다)</span></label>';
+  }
+  const mkPlanOn = (id) => !!($('#' + id) && $('#' + id).checked);
+
   function homeHtml() {
     return '<div class="shome">'
       + '<div class="sform">'
@@ -831,6 +838,7 @@
       + '<label class="field"><span>요청·청중 <span class="muted-inline">(선택)</span></span><textarea id="snote" rows="3" placeholder="예: 청중은 50~70대 중심. 기도에 대한 도전으로 마무리하고 싶음. 기드온의 두려움을 중심으로.">' + esc(S.settings.notes || '') + '</textarea></label>'
       + '<div class="field"><span>참고할 자료 <span class="muted" id="scmsg">본문을 넣으면 종류마다 몇 개가 있는지 보입니다</span></span><div id="scats"></div><div id="smybox"></div><div id="sprbox"></div></div>'
       + '<div id="sermon-options"></div>'
+      + mkPlanHtml('smkplan')
       + '<div class="sstart"><div id="sgo-wrap"></div><span class="muted" id="smsg"></span></div>'
       + '</div>'
       + '<div class="slist-col"><div class="s-h2">지난 연구</div><div id="snotice"></div><div id="slist"><div class="muted">불러오는 중…</div></div>'
@@ -980,6 +988,7 @@
       + '</div>'
       + '<div class="field"><span>기간 <span class="muted-inline">(비우면 전체)</span></span><div class="s-yr"><input id="pay1" type="number" inputmode="numeric" placeholder="1997" value="' + esc(String(f.y1 || '')) + '"><span>~</span><input id="pay2" type="number" inputmode="numeric" placeholder="2026" value="' + esc(String(f.y2 || '')) + '"></div></div>'
       + '<label class="field"><span>요청·청중 <span class="muted-inline">(선택)</span></span><textarea id="panote" rows="3" placeholder="예: 스데반의 용서를 중심으로. 청중은 50~70대.">' + esc(f.notes || '') + '</textarea></label>'
+      + mkPlanHtml('pamkplan')
       + '<div class="sstart"><div><div class="s-ai-line" id="paline"></div><button type="button" class="btn btn-primary" id="pago">논문 연구 시작</button></div><span class="muted" id="pamsg"></span></div>'
       + '</div>'
       + '<div class="slist-col"><div class="s-h2">지난 논문 연구</div><div id="palist"><div class="muted">불러오는 중…</div></div>'
@@ -1073,7 +1082,7 @@
       save();
       try {
         const x = await post('/api/study/start', {
-          mode: 'papers', engine: 'server', ref, purpose: $('#papur').value, depth: $('#padep').value, notes: $('#panote').value, model: $('#pamodel').value,
+          mode: 'papers', engine: 'server', ref, purpose: $('#papur').value, depth: $('#padep').value, notes: $('#panote').value, model: $('#pamodel').value, make_plan: mkPlanOn('pamkplan'),
           papers: { kind: kind(), lang: $('#palang').value, y1: $('#pay1').value, y2: $('#pay2').value },
         });
         if (x && x.ok) { $('#pamsg').textContent = ''; openView(x.id); } else { $('#pamsg').textContent = (x && x.error) || '시작하지 못했습니다'; btn.disabled = false; }
@@ -1172,6 +1181,7 @@
       };
       if (smyOn()) base.my_sermons = await myPack(r);
       base.paper_ref = prSend();
+      base.make_plan = mkPlanOn('smkplan');
       let body;
       if (e.kind === 'webkey') {
         // 회원·게스트: 웹판과 같은 본문(ai 안에 provider·model·key·save).
@@ -1258,7 +1268,7 @@
     const shown = steps.filter((x) => x.k !== 'write' || x === steps[steps.length - 1]);
     const tools = steps.filter((x) => x.k === 'tool').length;
     return '<div class="sprog" data-live data-turn="' + esc(t.status) + '">'
-      + '<div class="sprog-h"><span class="sdot" aria-hidden="true"></span><b>' + (t.status === 'queued' ? '차례를 기다리는 중' : '서재를 읽으며 연구하는 중') + '</b>'
+      + '<div class="sprog-h"><span class="sdot" aria-hidden="true"></span><b>' + (t.status === 'queued' ? '차례를 기다리는 중' : t.kind === 'plan' ? '설교 설계도를 쓰는 중' : '서재를 읽으며 연구하는 중') + '</b>'
       + '<span class="muted">' + (t.started ? since(t.started) + ' 지남' : '') + (tools ? ' · 자료 찾기·읽기 ' + tools + '번' : '') + '</span>'
       + '<span class="spacer"></span>'
       + '<button type="button" class="btn btn-quiet" data-stop' + (S.id && String(S.id).startsWith('app-') ? '' : '') + '>' + ico('stop', 16) + '멈추기</button></div>'
@@ -1266,10 +1276,21 @@
       + '</div>';
   }
 
+  // 마지막 '묻기' 차례(설계도 차례는 빼고): 버튼 질문은 여기에만 보인다
+  function lastAsk(j) { for (let k = j.turns.length - 1; k >= 0; k--) if (j.turns[k].kind !== 'plan') return k; return 0; }
+  function planCard(t) {
+    const sv = t.plan_saved;
+    return '<div class="callout s-plan no-print"><b>설교 설계도</b><span class="muted" data-plst>' + (sv ? '설계도에 넣었습니다.' : '설계도에 넣는 중…') + '</span>'
+      + '<span class="spacer"></span><button type="button" class="btn btn-primary" data-plopen="' + esc(sv || t.plan_id || '') + '"' + (sv ? '' : ' hidden') + '>' + ico('layout', 16) + '설계도 열기</button></div>';
+  }
+
   function turnHtml(t, i, j) {
     const st = SSTAT[t.status] || [t.status, ''];
+    const pt = t.kind === 'plan';
     let h = '<section class="sturn" id="st' + i + '">';
-    if (t.q) {
+    if (pt) {
+      h += '<div class="sq"><span class="chip chip-sm s-chip-pa">설교 설계도</span> 이 연구로 설교 설계도를 씁니다' + (t.into ? ' (설계도 화면에서 고른 빈 설계도에 채움)' : '') + '</div>';
+    } else if (t.q) {
       h += /^\[(버튼|이용자) 답\]/.test(t.q)
         ? '<div class="sq"><span class="chip chip-sm">버튼으로 답함</span><div class="sqa">' + esc(t.q.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2)).join('\n')) + '</div></div>'
         : '<div class="sq"><span class="chip chip-sm">이어서 묻기</span> ' + esc(t.q) + '</div>';
@@ -1282,19 +1303,21 @@
       const ch = parts[1];
       const steps = t.steps || [];
       const tools = steps.filter((x) => x.k === 'tool').length;
+      if (pt) h += planCard(t);
       h += '<details class="prog"><summary>단계 ' + steps.length + '개</summary>' + stepsHtml(steps) + '</details>';
       h += '<div class="scpbar no-print"><button type="button" class="btn btn-primary" data-cp="plain">서식 없이 복사</button>'
         + '<button type="button" class="btn" data-cp="rich">서식째 복사(한글·워드·노션)</button>'
         + '<button type="button" class="btn" data-cp="outline">설교 개요만</button>'
         + '<button type="button" class="btn" data-cp="src">출처 목록</button></div>';
       h += '<article class="md">' + mdHtml(body) + '</article>';
-      if (i === j.turns.length - 1) h += choicesHtml(ch);
+      if (i === lastAsk(j)) h += choicesHtml(ch);
       h += '<div class="sfoot muted">' + (ENGINE_LABEL[t.engine] || '') + ' ' + esc(t.model || '') + ' · ' + sdur(t.seconds)
         + ' · 자료 찾기·읽기 ' + tools + '번'
         + (t.cost ? ' · 정가 환산 $' + (+t.cost).toFixed(2) + ' (구독 사용량, 실제 청구 아님)' : '') + '</div>';
     } else {
       h += '<div class="callout ' + (t.status === 'error' ? 'err' : '') + '"><span class="chip chip-sm">' + esc(st[0]) + '</span> ' + esc(t.error || '') + '</div>';
       if (i === 0) h += '<div class="srow-btns"><button type="button" class="btn" data-retry>다시 시도</button></div>';
+      else if (pt) h += '<div class="srow-btns"><button type="button" class="btn" data-replan>설계도 다시 만들기</button></div>';
     }
     return h + '</section>';
   }
@@ -1320,7 +1343,8 @@
     return '<div class="sview">'
       + '<div class="s-main"><div class="s-head"><div class="s-head-l"><h1 class="s-h1" id="sview-ref">' + esc(j.ref) + '</h1>'
       + '<div class="muted s-meta" id="sview-meta">' + metaHtml(j) + '</div></div>'
-      + '<div class="s-acts no-print"><button type="button" class="btn" id="scopy">전체 복사(서식 없이)</button>'
+      + '<div class="s-acts no-print"><button type="button" class="btn btn-primary" id="splan" title="이 연구 내용으로 같은 AI가 서론·대지·결론을 채운 설교 설계도를 씁니다">' + ico('layout', 16) + '설교 설계도 만들기</button>'
+      + '<button type="button" class="btn" id="scopy">전체 복사(서식 없이)</button>'
       + '<button type="button" class="btn" id="sprint">' + ico('printer', 16) + '인쇄</button>'
       + '<button type="button" class="btn btn-danger" id="sdel">' + ico('trash', 16) + '삭제</button></div></div>'
       + '<div id="sturns"></div></div>'
@@ -1386,7 +1410,7 @@
   }
 
   function turnsSig() {
-    return ((S.j && S.j.turns) || []).map((t) => t.status + '|' + ((t.md || '').length) + '|' + (t.error || '') + '|' + (t.q || '')).join(';');
+    return ((S.j && S.j.turns) || []).map((t) => t.status + '|' + ((t.md || '').length) + '|' + (t.error || '') + '|' + (t.q || '') + '|' + (t.plan_saved || '')).join(';');
   }
 
   function paintTurns(force) {
@@ -1438,6 +1462,12 @@
     const busy = j.status === 'running' || j.status === 'queued';
     const go = $('#sqgo');
     if (go) go.disabled = busy;
+    const pb = $('#splan');
+    if (pb) {
+      const hasDone = (j.turns || []).some((t) => t.status === 'done' && t.kind !== 'plan');
+      pb.disabled = busy || !hasDone || !!S.planBusy;
+      pb.title = busy ? '지금 쓰는 차례가 끝나면 만들 수 있습니다' : '이 연구 내용으로 같은 AI가 서론·대지·결론을 채운 설교 설계도를 씁니다';
+    }
     const m = $('#sqmsg');
     if (m) m.textContent = busy ? '답을 쓰는 중입니다. 끝나면 이어서 물을 수 있습니다.' : 'Ctrl+Enter로 보내기';
   }
@@ -1449,7 +1479,7 @@
     if (!(j.turns || []).length || j.turns.length < 2) { box.innerHTML = ''; return; }
     box.innerHTML = '<div class="sql"><div class="muted">이 연구의 질문들</div>'
       + j.turns.map((t, i) => '<button type="button" class="sql-i" data-go="' + i + '" title="' + esc(t.q || '본문 연구 보고서') + '">'
-        + (i ? (/^\[(버튼|이용자) 답\]/.test(t.q) ? '버튼 답: ' + esc((t.q.split('\n').find((l) => l.startsWith('- ')) || '').replace(/^- .*?→\s*/, '')) : esc(t.q))
+        + (i ? (t.kind === 'plan' ? '설교 설계도' : /^\[(버튼|이용자) 답\]/.test(t.q) ? '버튼 답: ' + esc((t.q.split('\n').find((l) => l.startsWith('- ')) || '').replace(/^- .*?→\s*/, '')) : esc(t.q))
           : '본문 연구 보고서')
         + ((t.status === 'running' || t.status === 'queued') ? ' <span class="chip chip-sm">진행 중</span>' : '') + '</button>').join('') + '</div>';
     box.querySelectorAll('[data-go]').forEach((a) => (a.onclick = () => {
@@ -1475,8 +1505,10 @@
     if (cp) cp.onclick = () => {
       const j = S.j;
       if (!j) return;
-      copyText(j.turns.filter((t) => t.status === 'done').map((t) => (t.q ? '\n\n[이어서 묻기] ' + t.q + '\n\n' : '') + mdPlain(splitChoices(t.md)[0])).join('\n').trim());
+      copyText(j.turns.filter((t) => t.status === 'done' && t.kind !== 'plan').map((t) => (t.q ? '\n\n[이어서 묻기] ' + t.q + '\n\n' : '') + mdPlain(splitChoices(t.md)[0])).join('\n').trim());
     };
+    const pb = $('#splan');
+    if (pb) pb.onclick = () => makePlan();
     const pr = $('#sprint');
     if (pr) pr.onclick = () => window.print();
     const ta = $('#sq');
@@ -1490,6 +1522,56 @@
       if (await sendAsk(q)) $('#sq').value = '';
     };
     $$('#sask [data-qx]').forEach((a) => (a.onclick = () => { const t2 = $('#sq'); t2.value = a.dataset.qx; t2.focus(); }));
+  }
+
+  // 이 연구로 설교 설계도 차례를 더한다(앱 연구는 이 PC의 같은 AI, 웹 연구는 서재 서버의 같은 AI)
+  async function makePlan() {
+    const b = $('#splan');
+    if (b) b.disabled = true;
+    S.planBusy = true;
+    try {
+      let r = await post('/api/study/plan', { id: S.id });
+      if (r && !r.ok && r.need_key) {
+        const k = window.prompt('AI 키가 만료됐습니다. API 키를 다시 넣어 주세요');
+        if (k) r = await post('/api/study/plan', { id: S.id, ai: { key: k.trim() } });
+      }
+      if (r && r.ok) {
+        toast(r.busy ? '설교 설계도를 이미 쓰는 중입니다' : 'AI가 설교 설계도를 씁니다. 끝나면 설계도에 새로 들어갑니다.');
+        await refreshNow();
+        const el = $('#st' + r.ti);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      toast((r && r.error) || '설계도를 맡기지 못했습니다');
+    } catch (e) {
+      toast((e && e.message) || '설계도를 맡기지 못했습니다');
+    } finally {
+      S.planBusy = false;
+      paintAskState();
+    }
+  }
+
+  // 설계도 차례가 끝났으면 설계도 저장소에 넣는다(한 번만. 넣은 아이디는 연구에도 적힌다)
+  function storePlans() {
+    const j = S.j;
+    if (!j || !window.PlanHost || !window.PlanHost.fromStudy) return;
+    (j.turns || []).forEach((t, i) => {
+      if (t.kind !== 'plan' || t.status !== 'done' || !t.plan || t.plan_saved) return;
+      window.PlanHost.fromStudy(j, i).then((r) => {
+        const sec = $('#st' + i);
+        if (r && r.ok) {
+          t.plan_saved = r.id;
+          if (!sec) return;
+          const st = sec.querySelector('[data-plst]'), a = sec.querySelector('[data-plopen]');
+          if (st) st.textContent = r.filled ? '설계도 화면에서 고른 빈 설계도에 채웠습니다.' : '설계도에 새 설계도로 넣었습니다.';
+          if (a) { a.dataset.plopen = r.id; a.hidden = false; }
+          if (!r.already) toast('설교 설계도에 넣었습니다');
+        } else if (sec) {
+          const st = sec.querySelector('[data-plst]');
+          if (st) st.textContent = '설계도에 넣지 못했습니다: ' + ((r && r.error) || '');
+        }
+      });
+    });
   }
 
   async function sendAsk(q) {
@@ -1534,16 +1616,19 @@
         // 논문 연구는 서재 서버에서만(관리자), 고른 모델 그대로. 논문 참고는 켠 범위 그대로 다시 보낸다.
         const r = await post('/api/study/start', j.mode === 'papers' ? {
           mode: 'papers', engine: 'server', ref: j.ref, purpose: j.purpose, depth: j.depth, notes: j.notes, papers: j.papers,
-          model: j.claude_model === 'opus' ? 'opus' : 'sonnet',
+          model: j.claude_model === 'opus' ? 'opus' : 'sonnet', make_plan: !!j.make_plan,
         } : {
           ref: j.ref, mode: j.mode === 'topic' ? 'topic' : undefined, purpose: j.purpose, depth: j.depth, notes: j.notes, cats: j.cats,
           sermon_options: j.sermon_options, engine: (j.engine || S.eng), model: j.model || S.model,
           my_sermons: (j.my_sermons && j.my_sermons.length) ? await myPack(j.ref) : [],
-          paper_ref: j.paper_ref ? Object.assign({}, j.paper_ref, { on: true }) : null,
+          paper_ref: j.paper_ref ? Object.assign({}, j.paper_ref, { on: true }) : null, make_plan: !!j.make_plan,
         });
         if (r && r.ok) openView(r.id);
       } catch (e) { toast('다시 시작하지 못했습니다'); }
     }));
+    box.querySelectorAll('[data-replan]').forEach((b) => (b.onclick = () => { b.disabled = true; makePlan(); }));
+    box.querySelectorAll('[data-plopen]').forEach((b) => (b.onclick = () => { if (b.dataset.plopen && window.PlanHost && window.PlanHost.open) window.PlanHost.open(b.dataset.plopen); }));
+    storePlans();
     wireCopy(box);
     wireChoices(box);
     box.querySelectorAll('a.cite').forEach((a) => (a.onclick = (ev) => {
@@ -1568,7 +1653,7 @@
       const md = splitChoices(t.md)[0];
       const art = sec.querySelector('article.md');
       if (!art) return;
-      const head = (i ? '[이어서 묻기] ' + t.q + '\n\n' : '');
+      const head = (i && t.kind !== 'plan' ? '[이어서 묻기] ' + t.q + '\n\n' : '');
       sec.querySelectorAll('[data-cp]').forEach((b) => (b.onclick = () => {
         const k = b.dataset.cp;
         if (k === 'plain') copyText(head + mdPlain(md));

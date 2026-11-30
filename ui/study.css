@@ -429,3 +429,9 @@
   #view-study .s-ai{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   #view-study .s-ai .btn{grid-column:auto}
 }
+
+/* 연구 → 설교 설계도 (2026-11-30): 시작 화면 '설계도도 만들기', 설계도 차례 카드 */
+#view-study .s-mkplan{display:flex;flex-wrap:wrap;margin:2px 0 10px;line-height:1.6}
+#view-study .s-plan{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px;
+  border-color:color-mix(in srgb,var(--warn) 40%,transparent);background:color-mix(in srgb,var(--warn) 9%,transparent)}
+#view-study .s-plan .spacer{flex:1}

@@ -100,6 +100,10 @@
     }
     return o;
   }
+  function cleanStudy(s) {                                // 이 설계도를 만든 AI 연구(서로 오가는 길)
+    if (!s || typeof s !== 'object' || !s.id) return null;
+    return { id: str(s.id, 60), ti: +s.ti || 0, ref: str(s.ref, 200), mode: str(s.mode, 20) };
+  }
   function normPlan(p) {
     p = p || {};
     var info = p.info || {};
@@ -108,6 +112,8 @@
       info: { date: str(info.date), place: str(info.place), service: str(info.service), preacher: str(info.preacher) },
       big: str(p.big), branches: [], updated: p.updated || Date.now()
     };
+    var st = cleanStudy(p.study);
+    if (st) plan.study = st;
     (Array.isArray(p.branches) ? p.branches : []).forEach(function (b) {
       var kind = BRANCH_LABEL[b && b.kind] || (b && b.kind === 'point') ? b.kind : 'point';
       var nb = { id: (b && b.id) || uid('b'), kind: kind, name: str(b && b.name), thesis: str(b && b.thesis), items: [] };
@@ -122,12 +128,14 @@
       return { id: it.id, text: it.text, src: it.src, kind: it.kind, link: it.link, note: it.note,
         children: it.children.filter(function (c) { return !c._new; }).map(ser) };
     }
-    return {
+    var out = {
       id: plan.id, title: plan.title, ref: plan.ref, info: JSON.parse(JSON.stringify(plan.info)), big: plan.big, updated: plan.updated,
       branches: plan.branches.map(function (b) {
         return { id: b.id, kind: b.kind, name: b.name, thesis: b.thesis, items: b.items.filter(function (i) { return !i._new; }).map(ser) };
       })
     };
+    if (plan.study) out.study = cleanStudy(plan.study);
+    return out;
   }
   function normClip(c) {
     if (!c) return null;
@@ -220,6 +228,120 @@
     return n;
   }
 
+  /* ------------------------------------------------------------ AI 연구에서 가져오기 (2026-11-30)
+     host.listStudies·getStudy·studyPlan·studyPlanSaved 가 있는 곳(웹)에서만 쓴다. 앱 host 에 없으면 단추도 보이지 않는다. */
+  var READ_LINK = /\[([^\]]+)\]\(#\/(?:read|view)\/([\w-]+)\/(\d+)\)/g;
+  function mdToPlain(md) {                                // 연구 글 → 항목에 넣을 맨글(링크는 이름만)
+    return String(md || '').replace(/\r/g, '').split('\n').filter(function (l) { return !/^\s*\|?\s*:?-{3,}/.test(l) && !/^\s*-{3,}\s*$/.test(l); }).map(function (l) {
+      l = l.replace(/\[([^\]]+)\]\((?:#\/|https?:)[^)]*\)/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2').replace(/`([^`]+)`/g, '$1');
+      if (/^\s*\|.*\|\s*$/.test(l)) return l.trim().replace(/^\||\|$/g, '').split('|').map(function (x) { return x.trim(); }).filter(Boolean).join(' / ');
+      var h = l.match(/^#{1,6}\s+(.*)$/);
+      if (h) return h[1].trim();
+      return l.replace(/^>\s?/, '').replace(/^(\s*)[-*]\s+/, '$1· ');
+    }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  function stripChoices(md) { return String(md || '').replace(/```choices\s*\n[\s\S]*?```/g, '').trim(); }
+  function studyIsPassage(job) {
+    var m = job.mode || 'passage';
+    return m === 'passage' || (m === 'papers' && !(job.papers && job.papers.kind === 'topic'));
+  }
+  // 통째로 붙이기: 끝난 차례(설계도 차례 빼고)의 글을 단락(##)마다 항목 하나로. 단락 안의 서재 출처 링크는 그 아래 항목으로 살린다.
+  function studyToItems(job, room) {
+    var out = [], left = room;
+    var label = job.mode === 'papers' ? 'AI 논문 연구' : 'AI 본문연구';
+    (job.turns || []).forEach(function (t) {
+      if (t.status !== 'done' || !t.md || t.kind === 'plan' || left <= 0) return;
+      var md = stripChoices(t.md), secs = [], cur = { title: t.q ? '이어서 묻기: ' + t.q.replace(/\s+/g, ' ').slice(0, 60) : '요약', lines: [] };
+      md.split('\n').forEach(function (l) {
+        var h = l.match(/^#{2,3}\s+(.*)$/);
+        if (h) { secs.push(cur); cur = { title: (t.q ? '이어서 묻기 · ' : '') + h[1].replace(/\*\*/g, '').trim(), lines: [] }; }
+        else if (!/^#\s/.test(l)) cur.lines.push(l);
+      });
+      secs.push(cur);
+      secs.forEach(function (s) {
+        var body = s.lines.join('\n'), text = mdToPlain(body);
+        if (!text || left <= 0) return;
+        var kids = [], seen = {}, m;
+        READ_LINK.lastIndex = 0;
+        while ((m = READ_LINK.exec(body)) && kids.length < 15) {
+          var k = m[2] + ':' + m[3];
+          if (seen[k]) continue;
+          seen[k] = 1;
+          kids.push(newItem({ text: m[1].replace(/\*\*/g, ''), src: '서재 p.' + m[3], kind: 'page', link: { t: 'page', book: m[2], page: +m[3] } }));
+        }
+        for (var i = 0; i < text.length && left > 0; i += MAX_TEXT) {
+          var it = newItem({ text: text.slice(i, i + MAX_TEXT), src: label + ' · ' + s.title + (i ? ' (이어서)' : ''), kind: 'ai', link: { t: 'study', id: job.id } });
+          left -= 1;
+          if (!i) { it.children = kids.slice(0, Math.max(0, left)); left -= it.children.length; }
+          out.push(it);
+        }
+      });
+    });
+    return out;
+  }
+  function studySummary(job) {                           // 보고서의 '> 한 줄 요약:' → 중심 사상 후보
+    var t = (job.turns || [])[0], m = t && /^>\s*(?:\*\*)?한 줄 요약(?:\*\*)?\s*[:：]\s*(.+)$/m.exec(t.md || '');
+    return m ? mdToPlain(m[1]).replace(/^[\s*]+|[\s*]+$/g, '').slice(0, 300) : '';     // '> **한 줄 요약:** …' 의 남은 ** 도 뺀다
+  }
+  function fillFromAi(cur, ai) {                          // 빈 설계도를 AI 설계도로 채운다(아이디·설교 정보는 지금 것)
+    cur.title = cur.title || ai.title; cur.ref = cur.ref || ai.ref; cur.big = cur.big || ai.big;
+    if (!cur.info.service) cur.info.service = ai.info.service;
+    cur.branches = ai.branches; cur.study = ai.study; cur.updated = Date.now();
+    return cur;
+  }
+  async function hasPlan(host, id) {
+    if (host.hasPlan) return !!(await P_(host.hasPlan(id)));
+    try { return !!(await P_(host.getPlan(id))); } catch (e) { return false; }
+  }
+  var storing = {};
+  // 연구의 '설계도' 차례(AI 가 쓴 것)를 설계도 저장소에 넣는다. 이미 넣었으면 그대로. 반환 {ok, id, created, filled, error}
+  async function fromStudy(host, job, ti, opt) {
+    opt = opt || {};
+    var t = job && job.turns && job.turns[ti];
+    if (!t || t.kind !== 'plan' || t.status !== 'done' || !t.plan) return { ok: false, error: '아직 설계도가 없습니다' };
+    if (t.plan_saved && !opt.again) return { ok: true, id: t.plan_saved };
+    var key = job.id + ':' + ti;
+    if (storing[key]) return storing[key];
+    storing[key] = (async function () {
+      var ai = normPlan(t.plan), id = ai.id, res = { ok: true, id: id, created: true };
+      if (await hasPlan(host, id)) {
+        var cur = null;
+        try { cur = normPlan(await P_(host.getPlan(id))); } catch (e) { cur = null; }
+        if (t.into && !opt.asNew && cur && !countItems(cur)) { ai = fillFromAi(cur, ai); res = { ok: true, id: id, filled: true }; }
+        else if (t.into || opt.asNew) { ai.id = 'p' + Date.now(); res = { ok: true, id: ai.id, created: true }; }
+        else res = { ok: true, id: id, already: true };       // 넣은 뒤 표시만 못 한 것
+      }
+      if (!res.already) {
+        try {
+          var r = await P_(host.savePlan(serialize(ai)));
+          if (r && r.ok === false) throw new Error(r.error || '저장하지 못했습니다');
+        } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      }
+      try { if (host.studyPlanSaved) await P_(host.studyPlanSaved(job.id, ti, res.id)); } catch (e) { /* 다음에 다시 표시한다(같은 아이디라 겹치지 않음) */ }
+      t.plan_saved = res.id;
+      return res;
+    })();
+    try { return await storing[key]; } finally { delete storing[key]; }
+  }
+  // 설계도 목록을 열 때: 다 썼는데 아직 저장소에 넣지 않은 연구 설계도를 넣는다(연구 화면을 다시 안 열었어도). 넣은 수를 돌려준다.
+  async function syncStudies(host) {
+    if (!host.listStudies || !host.getStudy) return 0;
+    var list, n = 0;
+    try { list = (await P_(host.listStudies(''))) || []; } catch (e) { return 0; }
+    for (var i = 0; i < list.length; i++) {
+      var pend = (list[i].plans || []).filter(function (p) { return p.status === 'done' && !p.saved; });
+      if (!pend.length) continue;
+      var job = null;
+      try { job = await P_(host.getStudy(list[i].id)); } catch (e) { job = null; }
+      if (!job || !job.turns) continue;
+      for (var k = 0; k < pend.length; k++) {
+        var r = await fromStudy(host, job, pend[k].ti);
+        if (r.ok && !r.already) n++;
+      }
+    }
+    return n;
+  }
+
   /* ------------------------------------------------------------ 화면 하나(mount 한 번) */
   var current = null;      // 지금 mount 된 화면(clip()이 화면도 고치려고 쓴다)
   var lastPlanId = '';     // mount 된 동안 마지막으로 연 설계도
@@ -230,9 +352,11 @@
       clips: [], clipsReady: null, tray: null, narrow: false, infoOpen: false,
       save: 'saved', dirty: false, timer: 0, saving: false, savingP: null,
       menu: null, editor: null, drag: null, q: '', draftClip: null, map: null, infoId: uid('pl-info-'),
-      mapViewOn: false, clipChain: Promise.resolve(), ro: null, pendingFocus: null
+      mapViewOn: false, clipChain: Promise.resolve(), ro: null, pendingFocus: null,
+      modal: null, impMode: 'paste', impList: null, impBusy: false, aiWait: null, aiTimer: 0, synced: false
     };
     var web = host && host.kind === 'web';
+    var canImport = !!(host && host.listStudies && host.getStudy);   // 연구 가져오기(웹 host 만)
     root.classList.add('pl-root');
     if (web) root.classList.add('pl-web');
     var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -351,6 +475,12 @@
         S.plans = (arr || []).slice().sort(function (a, b) { return (b.updated || 0) - (a.updated || 0); });
         S.listState = 'ok';
         root.innerHTML = listHTML() + srHTML();
+        if (!S.synced && canImport) {                       // AI 연구에서 다 쓰고 아직 넣지 않은 설계도를 넣는다(한 번)
+          S.synced = true;
+          syncStudies(host).then(function (n) {
+            if (n && S.alive && S.view === 'list') { toast('AI 연구에서 쓴 설계도 ' + n + '개를 넣었습니다'); loadList(true); }
+          });
+        }
       }, function () {
         if (!S.alive || token !== S.listToken || S.view !== 'list') return;
         S.listState = 'fail';
@@ -384,7 +514,8 @@
         '<button type="button" class="pl-ib pl-tray-toggle" aria-pressed="false" aria-label="자료함" title="자료함 접기">' + ic('inbox') + '</button>' +
         '</div><div class="pl-head-sub"><label class="pl-ref-field">' + ic('book') +
         '<input class="pl-bare pl-ref" type="text" value="' + esc(p.ref) + '" placeholder="본문  예: 요 15:1-8" aria-label="설교 본문"></label>' +
-        '<button type="button" class="pl-info-toggle" aria-expanded="' + S.infoOpen + '" aria-controls="' + S.infoId + '">설교 정보<span class="pl-info-sum">' + esc(infoSum()) + '</span>' + ic('down', 'pl-chev') + '</button></div>' +
+        '<button type="button" class="pl-info-toggle" aria-expanded="' + S.infoOpen + '" aria-controls="' + S.infoId + '">설교 정보<span class="pl-info-sum">' + esc(infoSum()) + '</span>' + ic('down', 'pl-chev') + '</button>' +
+        studyHeadHTML() + '</div>' +
         '<div class="pl-info" id="' + S.infoId + '"' + (S.infoOpen ? '' : ' hidden') + '>' +
         '<label class="pl-field"><span>일자</span><input class="pl-input" type="date" data-info="date" value="' + esc(i.date) + '"></label>' +
         '<label class="pl-field"><span>예배</span><input class="pl-input" type="text" data-info="service" value="' + esc(i.service) + '"></label>' +
@@ -437,9 +568,26 @@
         ? '아직 넣은 자료가 없습니다. 자료함에서 [넣기]로 넣거나 아래에서 직접 쓰세요.'
         : '아직 넣은 자료가 없습니다. 자료함에서 끌어다 놓거나 아래에서 직접 쓰세요.';
     }
+    function studyHeadHTML() {                            // 연구 가져오기 단추 · 이 설계도를 만든 연구로 가는 길 · AI 가 쓰는 중 표시
+      var h = '';
+      if (canImport) h += '<button type="button" class="pl-btn pl-btn-sm pl-import">' + ic('spark') + '연구 가져오기</button>';
+      if (S.plan.study && S.plan.study.id) h += '<button type="button" class="pl-link pl-study-link" title="이 설계도를 만든 AI 연구 보기">연구 보기</button>';
+      return h + '<span class="pl-ai-st" role="status">' + (S.aiWait && S.aiWait.planId === S.plan.id ? 'AI가 설계도를 쓰는 중…' : '') + '</span>';
+    }
+    function syncStudyHead() {
+      var sub = $('.pl-head-sub');
+      if (!sub || !S.plan) return;
+      $$('.pl-import, .pl-study-link, .pl-ai-st', sub).forEach(function (el) { el.remove(); });
+      sub.insertAdjacentHTML('beforeend', studyHeadHTML());
+    }
     function outlineHTML() {
       var p = S.plan, bigId = uid('pl-big-');
-      var h = '<div class="pl-outline-scroll"><div class="pl-outline"><div class="pl-big" data-kind="big">' +
+      var h = '<div class="pl-outline-scroll"><div class="pl-outline">';
+      if (canImport && !countItems(p)) {
+        h += '<div class="pl-import-hint">' + ic('spark') + '<p>지난 AI 본문 연구·논문 연구에서 내용을 가져와 채울 수 있습니다.</p>' +
+          '<button type="button" class="pl-btn pl-btn-sm pl-import">연구 가져오기</button></div>';
+      }
+      h += '<div class="pl-big" data-kind="big">' +
         '<label class="pl-big-label" for="' + bigId + '">중심 사상</label>' +
         '<textarea class="pl-bare pl-big-text" id="' + bigId + '" rows="1" placeholder="이 설교가 말하려는 한 문장" maxlength="300">' + esc(p.big) + '</textarea></div>';
       var points = p.branches.filter(function (b) { return b.kind === 'point'; }).length;
@@ -1184,11 +1332,154 @@
       loadList(true);
     }
 
+    /* ---------------------------------------------------- 연구 가져오기 */
+    var IMP_DESC = {
+      paste: '연구 보고서를 단락마다 항목 하나로 「가져온 연구」 가지에 그대로 넣습니다. 단락 안의 서재 출처는 그 아래 항목으로 붙어 누르면 열립니다. AI를 부르지 않습니다.',
+      ai: 'AI가 연구를 읽고 서론·대지·결론 칸에 맞춰 설계도를 씁니다(그 연구와 같은 AI, 보통 1~3분). 적용은 은혜 → 반응 → 열매로 쓰고 연구의 출처 링크를 살립니다. 이 설계도가 비어 있으면 여기에 채우고, 이미 쓴 내용이 있으면 새 설계도로 넣습니다.'
+    };
+    function closeImport() {
+      if (!S.modal) return;
+      S.modal.remove(); S.modal = null;
+      var b = $('.pl-head .pl-import'); if (b) b.focus();
+    }
+    function setImpMode(m) {
+      S.impMode = m === 'ai' ? 'ai' : 'paste';
+      if (!S.modal) return;
+      $$('.pl-imp-mode > button', S.modal).forEach(function (b) {
+        var on = b.dataset.mode === S.impMode; b.classList.toggle('pl-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+      $('.pl-imp-desc', S.modal).textContent = IMP_DESC[S.impMode];
+    }
+    function impStatus(msg) { var st = S.modal && $('.pl-imp-st', S.modal); if (st) st.textContent = msg || ''; }
+    async function openImport() {
+      if (!canImport || !S.plan) return;
+      if (S.editor) commitEditor(true);
+      closeImport();
+      var el = document.createElement('div');
+      el.className = 'pl-modal-back';
+      el.innerHTML = '<div class="pl-modal" role="dialog" aria-modal="true" aria-label="연구 가져오기">' +
+        '<div class="pl-modal-head"><b>연구 가져오기</b><span class="pl-grow"></span><button type="button" class="pl-ib pl-modal-x" aria-label="닫기" title="닫기">' + ic('x') + '</button></div>' +
+        '<div class="pl-seg pl-imp-mode" role="radiogroup" aria-label="가져오는 방법">' +
+        '<button type="button" role="radio" data-mode="paste">통째로 붙이기</button><button type="button" role="radio" data-mode="ai">AI로 칸에 맞춰 채우기</button></div>' +
+        '<p class="pl-imp-desc"></p><p class="pl-imp-st" role="status"></p>' +
+        '<p class="pl-imp-note">이 계정의 지난 AI 본문 연구·논문 연구입니다. 같은 본문을 다룬 연구가 먼저 보입니다.</p>' +
+        '<ul class="pl-studies"><li class="pl-studies-msg">불러오는 중…</li></ul></div>';
+      root.appendChild(el);
+      S.modal = el;
+      setImpMode(S.impMode);
+      if (S.aiWait) impStatus('AI가 설계도를 쓰는 중입니다. 끝나면 채워집니다.');
+      $('.pl-modal-x', el).focus();
+      var list;
+      try { list = (await P_(host.listStudies(S.plan.ref || ''))) || []; } catch (e) { list = null; }
+      if (S.modal !== el) return;
+      var ul = $('.pl-studies', el);
+      if (!list) { ul.innerHTML = '<li class="pl-studies-msg">연구 목록을 불러오지 못했습니다. 집 PC가 꺼져 있으면 연구를 볼 수 없습니다.</li>'; return; }
+      list = list.filter(function (x) { return x && x.has_done; });
+      list.sort(function (a, b) { return (b.near || 0) - (a.near || 0) || String(b.created || '').localeCompare(String(a.created || '')); });
+      S.impList = list;
+      if (!list.length) { ul.innerHTML = '<li class="pl-studies-msg">가져올 연구가 없습니다. AI 연구에서 먼저 본문을 연구해 주세요.</li>'; return; }
+      ul.innerHTML = list.map(function (x) {
+        var tag = x.mode === 'papers' ? '논문 연구' : x.mode === 'topic' ? '주제 연구' : '본문 연구';
+        return '<li><button type="button" class="pl-study" data-id="' + esc(x.id) + '"><span class="pl-study-ref">' + esc(x.ref) +
+          (x.near === 2 ? '<span class="pl-kind pl-same">같은 본문</span>' : x.near === 1 ? '<span class="pl-kind">같은 책</span>' : '') + '</span>' +
+          '<span class="pl-study-meta"><span class="pl-kind">' + tag + '</span>' + esc(x.purpose || '') + ' · ' + esc(String(x.created || '').slice(0, 16)) +
+          ((x.plans || []).length ? ' · 설계도 ' + x.plans.length + '번 만듦' : '') + '</span>' +
+          (x.title ? '<span class="pl-study-title">' + esc(x.title) + '</span>' : '') + '</button></li>';
+      }).join('');
+    }
+    async function pickStudy(id) {
+      if (!S.plan || S.impBusy) return;
+      S.impBusy = true;
+      try { if (S.impMode === 'ai') await importAi(id); else await importPaste(id); }
+      finally { S.impBusy = false; }
+    }
+    async function importPaste(id) {
+      impStatus('가져오는 중…');
+      var job = null;
+      try { job = await P_(host.getStudy(id)); } catch (e) { job = null; }
+      if (!S.alive || !S.plan) return;
+      if (!job || !job.turns) { impStatus('연구를 불러오지 못했습니다'); return; }
+      var room = MAX_ITEMS - countItems(S.plan);
+      if (room <= 0) { impStatus(''); limitHit(); return; }
+      var items = studyToItems(job, room);
+      if (!items.length) { impStatus('가져올 글이 없습니다'); return; }
+      var p = S.plan, b = p.branches.filter(function (x) { return x.kind === 'more'; })[0];
+      if (!b) { b = newBranch('more'); b.name = '가져온 연구'; p.branches.push(b); }
+      items.forEach(function (it) { b.items.push(it); });
+      if (!p.ref && studyIsPassage(job)) p.ref = str(job.ref, 100);
+      if (!p.big) p.big = studySummary(job);
+      if (!p.study) p.study = cleanStudy({ id: job.id, ti: 0, ref: job.ref, mode: job.mode || 'passage' });
+      closeImport();
+      showDoc(p);                                         // 본문 칸·연구 보기 단추까지 다시 그린다
+      touch();
+      var n = items.reduce(function (a, i) { return a + 1 + i.children.length; }, 0);
+      toast('연구를 「' + dispName(p, b) + '」 가지에 붙였습니다(항목 ' + n + '개)');
+    }
+    async function importAi(id) {
+      if (S.aiWait) { impStatus('AI가 설계도를 쓰는 중입니다. 끝난 뒤에 다시 해 주세요.'); return; }
+      impStatus('AI에게 맡기는 중…');
+      var r;
+      try { r = await P_(host.studyPlan(id, { plan_id: S.plan.id })); } catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+      if (!S.alive || !S.plan) return;
+      if (!r || !r.ok) { impStatus(r && r.error ? r.error : '맡기지 못했습니다'); return; }
+      if (r.busy && r.plan_id !== S.plan.id) { impStatus('이 연구로 다른 설계도를 이미 쓰는 중입니다. 끝나면 설계도 목록에 들어갑니다.'); return; }
+      S.aiWait = { jid: id, ti: r.ti, planId: r.plan_id };
+      syncStudyHead();
+      impStatus('AI가 설계도를 쓰는 중입니다(보통 1~3분). 창을 닫고 다른 일을 해도 되고, 끝나면 이 설계도에 채워집니다.');
+      pollAi();
+    }
+    function pollAi() {
+      clearTimeout(S.aiTimer);
+      if (!S.alive || !S.aiWait) return;
+      S.aiTimer = setTimeout(async function () {
+        var w = S.aiWait;
+        if (!S.alive || !w) return;
+        var job = null;
+        try { job = await P_(host.getStudy(w.jid)); } catch (e) { job = null; }
+        if (!S.alive || S.aiWait !== w) return;
+        var t = job && job.turns && job.turns[w.ti];
+        if (!t || t.status === 'queued' || t.status === 'running') { pollAi(); return; }
+        S.aiWait = null;
+        syncStudyHead();
+        if (t.status !== 'done' || !t.plan) { impStatus(''); toast('AI가 설계도를 쓰지 못했습니다. ' + (t.error || '')); return; }
+        await applyAi(job, w);
+      }, 4000);
+    }
+    async function applyAi(job, w) {
+      var t = job.turns[w.ti];
+      if (S.plan && S.plan.id === w.planId && !countItems(S.plan)) {       // 지금 연 빈 설계도: 그 자리에서 채운다
+        if (S.editor) commitEditor(true);
+        fillFromAi(S.plan, normPlan(t.plan));
+        closeImport();
+        showDoc(S.plan);
+        touch();
+        await flush();
+        t.plan_saved = S.plan.id;
+        try { if (host.studyPlanSaved) await P_(host.studyPlanSaved(job.id, w.ti, S.plan.id)); } catch (e) { /* 다음 목록에서 다시 표시 */ }
+        toast('AI가 쓴 설계도로 채웠습니다');
+        return;
+      }
+      var r = await fromStudy(host, job, w.ti, { asNew: !!(S.plan && S.plan.id === w.planId) });
+      if (!S.alive) return;
+      if (!r.ok) { toast('설계도에 넣지 못했습니다. ' + (r.error || '')); return; }
+      closeImport();
+      toast(r.filled ? 'AI가 쓴 설계도를 채웠습니다' : '이 설계도에 쓴 내용이 있어 AI 설계도를 새 설계도로 넣었습니다(설계도 목록)');
+      if (S.view === 'list') loadList(true);
+    }
+
     /* ---------------------------------------------------- 이벤트 */
     function onClick(e) {
       var t = e.target;
       if (!t.closest) return;
       var b;
+      if (S.modal && t.closest('.pl-modal-back')) {        // 연구 가져오기 창
+        if (t === S.modal || t.closest('.pl-modal-x')) { closeImport(); return; }
+        if ((b = t.closest('.pl-imp-mode > button'))) { setImpMode(b.dataset.mode); return; }
+        if ((b = t.closest('.pl-study'))) { pickStudy(b.dataset.id); return; }
+        return;
+      }
+      if (t.closest('.pl-import')) return void openImport();
+      if (t.closest('.pl-study-link')) { if (S.plan && S.plan.study) host.openLink({ t: 'study', id: S.plan.study.id }); return; }
       if ((b = t.closest('summary')) && b.parentElement.classList.contains('pl-menu-wrap')) {
         e.preventDefault(); openMenu(b.parentElement); return;
       }
@@ -1309,6 +1600,7 @@
     }
     function onKeyDown(e) {
       var t = e.target, k = e.key;
+      if (S.modal && k === 'Escape') { e.preventDefault(); closeImport(); return; }
       // 차림표
       var menu = t.closest && t.closest('.pl-menu');
       if (menu) {
@@ -1433,7 +1725,7 @@
         if (S.editor) commitEditor(true);
         if (S.dirty && S.plan) { try { host.savePlan(serialize(S.plan)); } catch (e) { /* 이미 떠나는 중 */ } }
         clearTimeout(S.timer);
-        S.alive = false; S.api.alive = false;
+        S.alive = false; S.api.alive = false; clearTimeout(S.aiTimer); closeImport();
         destroyMap();
         if (S.ro) S.ro.disconnect();
         document.removeEventListener('mousedown', docMD, true);
@@ -1543,6 +1835,7 @@
 
   window.SermonPlan = {
     mount: mount, clip: clip, targets: targets, toMarkdown: toMarkdown, basketToClip: basketToClip,
+    fromStudy: fromStudy, syncStudies: syncStudies,        // AI 연구의 설계도 차례 → 설계도 저장소 (2026-11-30)
     clipButtonLabel: '설계도에 담기'
   };
 })();

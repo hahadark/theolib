@@ -627,9 +627,29 @@ pub async fn study_delete(d: serde_json::Value) -> R<StatusOut> {
 }
 
 #[tauri::command]
-pub async fn study_list() -> R<serde_json::Value> {
+pub async fn study_list(near: Option<String>) -> R<serde_json::Value> {
     let h = home()?;
-    tauri::async_runtime::spawn_blocking(move || Ok(study::job::list(&h)))
+    tauri::async_runtime::spawn_blocking(move || Ok(study::job::list_near(&h, near.as_deref().unwrap_or(""))))
+        .await
+        .map_err(e)?
+}
+
+/// 연구 → 설교 설계도 차례 더하기(웹 /api/study/plan 과 같은 입력·응답).
+#[tauri::command]
+pub async fn study_plan(d: serde_json::Value, app: AppHandle) -> R<StatusOut> {
+    let h = home()?;
+    let out = tauri::async_runtime::spawn_blocking(move || to_status(study::job::plan(&h, &d)))
+        .await
+        .map_err(e)?;
+    wake_runner(&app);
+    Ok(out)
+}
+
+/// 설계도 저장소에 넣었다고 적기(웹 /api/study/plan_saved 와 같음).
+#[tauri::command]
+pub async fn study_plan_saved(d: serde_json::Value) -> R<StatusOut> {
+    let h = home()?;
+    tauri::async_runtime::spawn_blocking(move || Ok(to_status(study::job::plan_saved(&h, &d))))
         .await
         .map_err(e)?
 }

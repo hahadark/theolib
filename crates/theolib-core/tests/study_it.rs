@@ -1740,3 +1740,68 @@ fn paper_ref_in_builtin_prompt() {
     let p3 = study::prompt::get(&home, "행 7", "주일 설교", "deep", "", None, None, false, &mut |_| {}).unwrap();
     assert!(!p3.user.contains("[논문 참고]"));
 }
+
+#[test]
+fn plan_turn_after_report_make_plan() {
+    // 연구 → 설교 설계도: make_plan 이면 보고서 뒤 설계도 차례가 붙고, API 엔진은 도구 없이 한 번 묻는다.
+    let _g = lock_env();
+    unsafe { std::env::set_var("THEOLIB_KEYSTORE", "file") };
+    let srv = FakeServer::start();
+    let t = tempfile::tempdir().unwrap();
+    let home = home_at(&t);
+    theolib_core::mcp::set_url(&home, &format!("{}/mcp/x", srv.base)).unwrap();
+    let ai = FakeServer::start();
+    unsafe { std::env::set_var("THEOLIB_AI_URL_DEEPSEEK", format!("{}/chat/completions", ai.base)) };
+    theolib_core::study::keys::save(&home, "deepseek", "sk-abcdefghijklmnopqrstuvwxyz123", "deepseek-flash", None).unwrap();
+
+    srv.queue("/mcp/x", json_resp(200, r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#));
+    ai.queue("/chat/completions", json_resp(200, r##"{"choices":[{"message":{"role":"assistant","content":"# 보고서\n\n> 한 줄 요약: 붙어 있음\n\n## 주해\n설명 [《주석》 p.3](#/read/abc123/3)"}}]}"##));
+    let plan_md = r##"```plan\n{\"title\": \"참포도나무\", \"big\": \"붙어 있으라\", \"intro\": {\"thesis\": \"물음\", \"items\": [\"장면\"]}, \"points\": [{\"name\": \"붙어 있음\", \"thesis\": \"t\", \"items\": [{\"text\": \"설명\", \"type\": \"comm\", \"src\": \"《주석》 3쪽\", \"link\": \"#/read/abc123/3\"}]}], \"outro\": {\"thesis\": \"기도\", \"items\": [\"결단\"]}}\n```"##;
+    ai.queue("/chat/completions", json_resp(200, &format!(r#"{{"choices":[{{"message":{{"role":"assistant","content":{}}}}}]}}"#, serde_json::to_string(&plan_md.replace("\n", "\n").replace("\\\"", "\"")).unwrap())));
+
+    let (code, body) = study::job::start(&home, &serde_json::json!({"ref":"요 15:1-8","engine":"deepseek","make_plan":true}));
+    assert_eq!(code, 200, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    // 끝나기 전에는 설계도를 맡길 수 없다
+    let (code, _) = study::job::plan(&home, &serde_json::json!({"id": id}));
+    assert_eq!(code, 400);
+    let cli = FakeCli::new(HashMap::new());
+    let mut on = |_: &study::job::Event| {};
+    assert!(study::job::run_next(&home, &cli, &mut on));
+    let rec = study::job::get(&home, &id).unwrap();
+    assert_eq!(rec["turns"][1]["kind"], "plan", "{rec}");
+    assert_eq!(rec["turns"][1]["status"], "queued");
+    // 이미 쓰는 중이면 busy
+    let (code, b) = study::job::plan(&home, &serde_json::json!({"id": id}));
+    assert_eq!(code, 200);
+    assert_eq!(b["busy"], true);
+    assert_eq!(b["ti"], 1);
+    assert!(study::job::run_next(&home, &cli, &mut on));
+    let rec = study::job::get(&home, &id).unwrap();
+    let pt = &rec["turns"][1];
+    assert_eq!(pt["status"], "done", "{pt}");
+    assert_eq!(pt["plan"]["title"], "참포도나무");
+    assert_eq!(pt["plan"]["ref"], "요 15:1-8");
+    assert_eq!(pt["plan"]["id"], pt["plan_id"]);
+    assert_eq!(pt["plan"]["branches"][1]["items"][0]["link"]["book"], "abc123");
+    assert!(pt["md"].as_str().unwrap().contains("## 대지 1. 붙어 있음"));
+    // 목록: has_done, 제목, 설계도 차례, near
+    let l = study::job::list_near(&home, "요 15:9");
+    let it = &l["items"][0];
+    assert_eq!(it["has_done"], true);
+    assert_eq!(it["title"], "보고서");
+    assert_eq!(it["near"], 2);
+    assert_eq!(it["plans"][0]["status"], "done");
+    assert_eq!(it["plans"][0]["saved"], "");
+    // 저장소에 넣었다고 적기
+    let pid = pt["plan_id"].as_str().unwrap().to_string();
+    assert_eq!(study::job::plan_saved(&home, &serde_json::json!({"id": id, "ti": 1, "plan_id": pid})).0, 200);
+    assert_eq!(study::job::plan_saved(&home, &serde_json::json!({"id": id, "ti": 0, "plan_id": pid})).0, 404);
+    assert_eq!(study::job::list(&home)["items"][0]["plans"][0]["saved"], pid);
+    // 빈 설계도에 채울 차례(into)
+    let (code, b) = study::job::plan(&home, &serde_json::json!({"id": id, "plan_id": "p1765000000000"}));
+    assert_eq!(code, 200, "{b}");
+    assert_eq!(b["plan_id"], "p1765000000000");
+    assert_eq!(study::job::get(&home, &id).unwrap()["turns"][2]["into"], true);
+    assert_eq!(study::job::plan(&home, &serde_json::json!({"id": id, "plan_id": "bad"})).0, 400);
+}

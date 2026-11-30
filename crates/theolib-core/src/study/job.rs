@@ -170,6 +170,7 @@ pub fn start(home: &Home, d: &Value) -> (u16, Value) {
         "cats": cats, "sermon_options": sermon_options, "engine": engine, "model": model,
         "my_sermons": study::prompt::clean_my_sermons(d.get("my_sermons"), &depth),
         "paper_ref": study::prompt::clean_paper_ref(d.get("paper_ref")),
+        "make_plan": d.get("make_plan").and_then(|v| v.as_bool()).unwrap_or(false),
         "session_id": null, "status": "queued", "turns": [turn],
     });
     let _ = write_job(home, &id, &j);
@@ -193,6 +194,83 @@ pub fn ask(home: &Home, d: &Value) -> (u16, Value) {
     let turn = json!({"q": q, "status": "queued", "created": study::time::now(), "started": null, "finished": null, "seconds": 0, "steps": [], "md": "", "error": null, "engine": null, "model": null, "cost": null, "tokens": {}, "turns_used": null, "stop": false});
     if let Some(turns) = j.get_mut("turns").and_then(|t| t.as_array_mut()) {
         turns.push(turn);
+    }
+    let _ = write_job(home, id, &j);
+    (200, json!({"ok": true}))
+}
+
+// ---- 연구 → 설교 설계도 (웹 /api/study/plan·plan_saved 와 같은 입력·응답, 2026-11-30)
+
+fn has_done_report(j: &Value) -> bool {
+    j.get("turns").and_then(|t| t.as_array()).map(|a| {
+        a.iter().any(|t| t.get("status").and_then(|v| v.as_str()) == Some("done") && t.get("md").and_then(|v| v.as_str()).map(|m| !m.is_empty()).unwrap_or(false) && !study::plan::is_plan(t))
+    }).unwrap_or(false)
+}
+
+/// 설계도 차례를 더한다(이미 쓰는 중이면 그것을 알려 준다). target 이 있으면 그 빈 설계도에 채울 차례.
+fn add_plan_turn(home: &Home, id: &str, target: &str) -> Option<Value> {
+    let mut j = read_job(home, id)?;
+    let turns = j.get_mut("turns").and_then(|t| t.as_array_mut())?;
+    for (i, t) in turns.iter().enumerate() {
+        let st = t.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if study::plan::is_plan(t) && (st == "queued" || st == "running") {
+            return Some(json!({"ti": i, "plan_id": t.get("plan_id").cloned().unwrap_or(Value::Null), "busy": true}));
+        }
+    }
+    let taken: Vec<String> = turns.iter().filter_map(|t| t.get("plan_id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+    let pid = if target.is_empty() { study::plan::new_id(&taken) } else { target.to_string() };
+    turns.push(json!({"q": study::plan::PLAN_Q, "kind": "plan", "plan_id": pid, "into": !target.is_empty(), "status": "queued", "created": study::time::now(),
+                      "started": null, "finished": null, "seconds": 0, "steps": [], "md": "", "error": null, "engine": null, "model": null, "cost": null, "tokens": {}, "turns_used": null, "stop": false}));
+    let ti = turns.len() - 1;
+    write_job(home, id, &j).ok()?;
+    Some(json!({"ti": ti, "plan_id": pid, "busy": false}))
+}
+
+/// {id, plan_id?(채울 빈 설계도)} → 이 연구로 설교 설계도를 쓰는 차례를 더한다. 응답 {ok, ti, plan_id, busy}
+pub fn plan(home: &Home, d: &Value) -> (u16, Value) {
+    if let Err(denied) = local_ai_denied(home) {
+        return denied;
+    }
+    let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(j) = read_job(home, id) else {
+        return (404, json!({"ok": false, "error": "없는 연구"}));
+    };
+    if !has_done_report(&j) {
+        return (400, json!({"ok": false, "error": "연구가 끝난 뒤에 설계도를 만들 수 있습니다"}));
+    }
+    let target = d.get("plan_id").and_then(|v| v.as_str()).unwrap_or("");
+    if !target.is_empty() && !study::plan::valid_id(target) {
+        return (400, json!({"ok": false, "error": "설계도 아이디가 맞지 않습니다"}));
+    }
+    match add_plan_turn(home, id, target) {
+        Some(mut r) => {
+            r["ok"] = json!(true);
+            (200, r)
+        }
+        None => (404, json!({"ok": false, "error": "없는 연구"})),
+    }
+}
+
+/// {id, ti, plan_id}: 화면이 설계도 저장소에 넣었다고 적는다(다시 넣지 않게).
+pub fn plan_saved(home: &Home, d: &Value) -> (u16, Value) {
+    let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let pid = d.get("plan_id").and_then(|v| v.as_str()).unwrap_or("");
+    let ti = d.get("ti").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let (Some(ti), true) = (ti, study::plan::valid_id(pid)) else {
+        return (400, json!({"ok": false}));
+    };
+    let Some(mut j) = read_job(home, id) else {
+        return (404, json!({"ok": false}));
+    };
+    let ok = match j.get_mut("turns").and_then(|t| t.as_array_mut()).and_then(|a| a.get_mut(ti.max(0) as usize)) {
+        Some(t) if ti >= 0 && study::plan::is_plan(t) && t.get("status").and_then(|v| v.as_str()) == Some("done") => {
+            t["plan_saved"] = json!(pid);
+            true
+        }
+        _ => false,
+    };
+    if !ok {
+        return (404, json!({"ok": false}));
     }
     let _ = write_job(home, id, &j);
     (200, json!({"ok": true}))
@@ -283,6 +361,11 @@ fn job_status(j: &Value) -> String {
 }
 
 pub fn list(home: &Home) -> Value {
+    list_near(home, "")
+}
+
+/// 연구 목록. ref 를 주면 항목마다 near(2 같은 장, 1 같은 책, 0 그 밖)를 붙인다.
+pub fn list_near(home: &Home, ref_: &str) -> Value {
     let dir = study::jobs_dir(home);
     let mut items = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
@@ -305,7 +388,21 @@ pub fn list(home: &Home) -> Value {
                 "engine": j.get("engine").cloned().unwrap_or(Value::Null),
                 "model": j.get("model").cloned().unwrap_or(Value::Null),
                 "paper_ref": j.get("paper_ref").cloned().unwrap_or(Value::Null),
+                "mode": j.get("mode").and_then(|v| v.as_str()).unwrap_or("passage"),
+                "has_done": has_done_report(&j),
+                "title": j.get("turns").and_then(|t| t.get(0)).and_then(|t| t.get("md")).and_then(|v| v.as_str()).unwrap_or("")
+                    .lines().find(|l| l.starts_with("# ")).map(|l| l[2..].trim().chars().take(120).collect::<String>()).unwrap_or_default(),
+                "plans": j.get("turns").and_then(|t| t.as_array()).map(|a| a.iter().enumerate().filter(|(_, t)| study::plan::is_plan(t)).map(|(i, t)| json!({
+                    "ti": i, "plan_id": t.get("plan_id").cloned().unwrap_or(Value::Null),
+                    "status": t.get("status").cloned().unwrap_or(Value::Null),
+                    "saved": t.get("plan_saved").and_then(|v| v.as_str()).unwrap_or(""),
+                })).collect::<Vec<_>>()).unwrap_or_default(),
             }));
+            if !ref_.is_empty() {
+                let r = j.get("ref").and_then(|v| v.as_str()).unwrap_or("");
+                let n = items.len() - 1;
+                items[n]["near"] = json!(study::plan::near(ref_, r));
+            }
         }
     }
     items.sort_by(|a, b| b.get("created").and_then(|v| v.as_str()).cmp(&a.get("created").and_then(|v| v.as_str())));
@@ -584,6 +681,8 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     let engine = j.get("engine").and_then(|v| v.as_str()).unwrap_or("deepseek").to_string();
     let model = j.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let q = turn.get("q").and_then(|v| v.as_str()).map(|s| s.to_string());
+    // 설교 설계도 차례(연구를 옮겨 적는 일): 도구는 몇 번만, 논문 참고 지시는 넣지 않는다.
+    let plan_turn = study::plan::is_plan(&turn);
     // 첫 turn 이 claude 였고 그 session_id 가 있으면 이어 묻기는 --resume 로 이어간다.
     let first_engine = turns.first().and_then(|t| t.get("engine").and_then(|v| v.as_str())).unwrap_or("").to_string();
     let prev_session_id = j.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -619,8 +718,18 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     let my_sermons = j.get("my_sermons").cloned();
     // 논문 참고: 기록에는 정리한 {"lang": …} 꼴로 들어 있다(끄면 null).
     let paper_ref = j.get("paper_ref").filter(|v| v.get("lang").and_then(|l| l.as_str()).is_some()).cloned().unwrap_or(Value::Null);
-    let prompts = match study::prompt::get_full(home, &ref_, &purpose, &depth, &notes, q.as_deref(), prev_md_for_prompt.as_deref(), images, my_sermons.as_ref(), &paper_ref, &mut |s| rec.info("info", s)) {
-        Ok(p) => p,
+    let paper_for_prompt = if plan_turn { Value::Null } else { paper_ref.clone() };
+    let prev_for_prompt = if plan_turn { None } else { prev_md_for_prompt.as_deref() };
+    let prompts = match study::prompt::get_full(home, &ref_, &purpose, &depth, &notes, q.as_deref(), prev_for_prompt, images, my_sermons.as_ref(), &paper_for_prompt, &mut |s| rec.info("info", s)) {
+        Ok(mut p) => {
+            if plan_turn {
+                // 지시문(system)은 서재 것을 그대로 쓰고, 묻는 글만 설계도 지시로 바꾼다(웹 study_plan.build 와 같음).
+                p.user = study::plan::build(&j, ti, resume.is_some());
+                p.max_steps = 8;
+                p.local_limit = 3;
+            }
+            p
+        }
         Err(e) => {
             rec.info("error", &e);
             let out = RunOut { status: "error".into(), error: e, engine: engine.clone(), model: model.clone(), ..Default::default() };
@@ -629,7 +738,9 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     };
 
     // 시작 info
-    if matches!(engine.as_str(), "deepseek" | "gemini" | "openai" | "anthropic" | "custom") {
+    if plan_turn {
+        rec.info("info", &format!("{} {}로 설교 설계도를 씁니다", study::engine_name(&engine), model));
+    } else if matches!(engine.as_str(), "deepseek" | "gemini" | "openai" | "anthropic" | "custom") {
         rec.info("info", &format!("{} {}로 연구를 시작합니다", study::engine_name(&engine), model));
     } else if engine == "claude" {
         let label = if model == "opus" { "Opus" } else { "Sonnet" };
@@ -641,14 +752,26 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     // 이 turn 의 멈춤 신호를 전역 레지스트리에 등록한다(id·turn 으로 구분).
     let cancel = register_cancel(id, ti);
     // 멈춤으로 끝났다면 finish_turn 후 등록을 해제한다.
-    let result = run_engine(home, cli, &engine, &model, &prompts, &mcp_url, resume.as_deref(), &mut rec, &cancel);
+    let result = if plan_turn && !matches!(engine.as_str(), "claude" | "codex") {
+        run_api_plan(home, &engine, &model, &prompts, &mut rec)
+    } else {
+        run_engine(home, cli, &engine, &model, &prompts, &mcp_url, resume.as_deref(), &mut rec, &cancel)
+    };
 
     // 설정에 fallback 이 있고 결과가 한도(limit)면 그 엔진으로 이어서 한다.
     let fallback = study::settings::load(home).fallback;
     let result = if result.status == "limit" && !fallback.is_empty() && fallback != engine {
         let next_model = study::settings::load(home).model_for(&fallback, "");
         rec.info("info", &format!("{} 사용 한도에 걸려 {}(으)로 이어서 합니다", study::engine_name(&engine), study::engine_name(&fallback)));
-        run_engine(home, cli, &fallback, &next_model, &prompts, &mcp_url, None, &mut rec, &cancel)
+        let mut p2 = prompts.clone();
+        if plan_turn {
+            p2.user = study::plan::build(&j, ti, false);      // 다른 AI 는 앞 대화가 없으니 연구를 다시 넣는다
+        }
+        if plan_turn && !matches!(fallback.as_str(), "claude" | "codex") {
+            run_api_plan(home, &fallback, &next_model, &p2, &mut rec)
+        } else {
+            run_engine(home, cli, &fallback, &next_model, &p2, &mcp_url, None, &mut rec, &cancel)
+        }
     } else {
         result
     };
@@ -673,11 +796,76 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     };
 
     unregister_cancel(id, ti);
+    // 설계도 차례: AI 의 JSON -> 설계도. 읽지 못하면 오류로 두고 받은 글은 raw 에 남긴다.
+    if plan_turn && result.status == "done" {
+        let mut r = result;
+        return match study::plan::finish(&j, ti, &r.md) {
+            Ok((md, plan)) => {
+                r.md = md;
+                finish_turn_x(home, id, ti, &mut rec, r, started_at, json!({"plan": plan}))
+            }
+            Err(err) => {
+                let raw: String = r.md.chars().take(20000).collect();
+                rec.info("error", &err);
+                r.status = "error".into();
+                r.error = err;
+                r.md = String::new();
+                finish_turn_x(home, id, ti, &mut rec, r, started_at, json!({"raw": raw}))
+            }
+        };
+    }
     finish_turn(home, id, ti, &mut rec, result, started_at)
+}
+
+/// API 엔진의 설계도 차례: 앞 연구를 옮겨 적는 일이라 도구 없이 한 번 묻는다(웹 run_byok 과 같음).
+fn run_api_plan(home: &Home, engine_id: &str, model: &str, prompts: &study::prompt::Prompts, rec: &mut Recorder) -> RunOut {
+    let mut engine = study::llm::engine_by_id(engine_id).unwrap_or_else(|| study::llm::custom_engine(""));
+    if engine_id == "custom" && engine.url.is_empty() {
+        engine.url = study::settings::load(home).custom_url.clone();
+    }
+    let url = study::llm::url_for(&engine);
+    let fail = |e: String| RunOut { status: "error".into(), error: e, engine: engine_id.to_string(), model: model.to_string(), ..Default::default() };
+    let Some(key) = study::keys::load(home, engine_id) else {
+        let err = format!("{} API 키를 넣어 주세요", study::engine_name(engine_id));
+        rec.info("error", &err);
+        return fail(err);
+    };
+    let user = prompts.user.replace("꼭 필요할 때만 도구로 더 찾아 읽는다(3번 이내).", "도구는 쓰지 않는다.");
+    let msgs = vec![json!({"role": "system", "content": prompts.system}), json!({"role": "user", "content": user})];
+    rec.info("write", "설계도 쓰는 중…");
+    let out = match study::llm::chat_raw(&url, &key, model, &msgs, None, 300) {
+        Ok(o) => o,
+        Err(e) => {
+            rec.info("error", &e);
+            return fail(e);
+        }
+    };
+    let text = study::llm::message_text(&out.message);
+    if text.trim().is_empty() {
+        let err = "AI가 설계도를 쓰지 못했습니다. 다시 해 보세요.".to_string();
+        rec.info("error", &err);
+        return fail(err);
+    }
+    let n = |k: &str| out.usage.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+    let wb = crate::web::base(home);
+    let md = if wb.is_empty() { text.trim().to_string() } else { text.trim().replace(&format!("{wb}/#/"), "#/") };
+    RunOut {
+        status: "done".into(),
+        md,
+        engine: engine_id.to_string(),
+        model: model.to_string(),
+        tokens: json!({"input_tokens": n("prompt_tokens"), "output_tokens": n("completion_tokens")}),
+        ..Default::default()
+    }
 }
 
 /// turn 결과를 기록하고 마지막 상태 이벤트를 낸다.
 fn finish_turn(home: &Home, id: &str, ti: usize, rec: &mut Recorder, result: RunOut, started_at: Instant) -> RunOut {
+    finish_turn_x(home, id, ti, rec, result, started_at, Value::Null)
+}
+
+/// finish_turn + 차례에 더 적을 칸(설계도 차례의 plan·raw).
+fn finish_turn_x(home: &Home, id: &str, ti: usize, rec: &mut Recorder, result: RunOut, started_at: Instant, extra: Value) -> RunOut {
     let seconds = started_at.elapsed().as_secs() as i64;
     let mut j2 = read_job(home, id).unwrap_or_else(|| serde_json::json!({}));
     if let Some(turns) = j2.get_mut("turns").and_then(|t| t.as_array_mut()) {
@@ -694,12 +882,21 @@ fn finish_turn(home: &Home, id: &str, ti: usize, rec: &mut Recorder, result: Run
             t["turns_used"] = result.turns_used.map(|x| json!(x)).unwrap_or(Value::Null);
             t["steps"] = json!(rec.take_steps());
             t["worker_pid"] = Value::Null;
+            if let Value::Object(m) = &extra {
+                for (k, v) in m {
+                    t[k.as_str()] = v.clone();
+                }
+            }
         }
     }
     if let Some(sid) = result.session_id.clone() {
         j2["session_id"] = json!(sid);
     }
     let _ = write_job(home, id, &j2);
+    // 시작할 때 '설계도도 만들기'를 골랐으면 보고서가 끝난 뒤 이어서 설계도 차례를 넣는다.
+    if ti == 0 && result.status == "done" && j2.get("make_plan").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let _ = add_plan_turn(home, id, "");
+    }
 
     rec.status(&result.status);
     result

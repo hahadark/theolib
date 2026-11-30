@@ -11,6 +11,7 @@ pub mod clirun;
 pub mod job;
 pub mod keys;
 pub mod llm;
+pub mod plan;
 pub mod prompt;
 pub mod settings;
 pub mod time;
