@@ -1214,7 +1214,11 @@
     const notice = $('#snotice');
     if (notice) {
       const msgs = [];
-      if (web && web.claude_backoff) msgs.push('클로드 사용량이 잠시 다 되어 한도가 풀릴 때까지 챗GPT가 연구합니다. 결과 형식은 같습니다.');
+      // 서재 서버는 클로드 한도면 멈춘다(챗GPT·유료 API 로 넘기지 않음). claude_backoff 는 풀리는 시각(초).
+      if (web && web.claude_backoff) {
+        const at = new Date(web.claude_backoff * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+        msgs.push('서재 서버의 클로드 구독 사용량이 잠시 다 되어, 한도가 풀리기 전에 시작하는 서버 연구는 멈춥니다. ' + at + '부터 다시 시도해 주세요.');
+      }
       const qn = (app.queue || 0) + (web.queue || 0);
       if (qn) msgs.push('앱에서 이어서 처리할 연구 ' + qn + '건이 기다리고 있습니다.');
       notice.innerHTML = msgs.length ? '<div class="callout warn s-note">' + msgs.map(esc).join('<br>') + '</div>' : '';
