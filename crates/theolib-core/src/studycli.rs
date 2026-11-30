@@ -828,6 +828,170 @@ fn child_running(c: &mut Child) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// agy (안티그래비티, Gemini 구독): 설교 설계도 차례에서만 쓴다
+// ---------------------------------------------------------------------------
+
+/// 설교 설계도에 쓰는 Gemini 모델.
+pub const GEMINI_MODEL: &str = "gemini-4-neon-high";
+/// agy 실행 시간 제한(35분).
+const AGY_TIMEOUT_S: u64 = 35 * 60;
+
+/// 안티그래비티 CLI 자리. `THEOLIB_AGY` 가 있으면 그것만 본다(시험·특이한 설치).
+pub fn agy_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("THEOLIB_AGY") {
+        let p = PathBuf::from(p);
+        return p.is_file().then_some(p);
+    }
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(l).join("agy").join("bin").join("agy.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if cfg!(windows) {
+        find_in_dirs("agy", &[".exe", ".cmd"])
+    } else {
+        find_in_dirs("agy", &[""])
+    }
+}
+
+/// agy 의 한도 오류인지.
+fn agy_limit(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["quota", "resource_exhausted", "429", "rate limit", "limit reached"].iter().any(|p| t.contains(p))
+}
+
+fn agy_limit_message(text: &str) -> String {
+    let rest = text
+        .split_once("Resets in ")
+        .map(|(_, r)| r.chars().take_while(|c| c.is_ascii_digit() || "hms".contains(*c)).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("(풀리기까지 {s})"))
+        .unwrap_or_default();
+    format!("안티그래비티(Gemini) 구독 사용 한도에 걸렸습니다{rest}. 다른 AI 로 바꾸지 않습니다. 한도가 풀린 뒤 다시 하거나 Claude 를 골라 주세요.")
+}
+
+/// agy 로 한 번 묻는다. 도구 없이 빈 작업 폴더에서, 긴 지시문은 표준 입력(stream-json)으로 넣는다.
+/// 구독 로그인만 쓴다(유료 API 키 환경 변수는 지운다).
+pub fn run_agy(req: &CliReq, on: &mut dyn FnMut(Step, Option<(String, Value)>), cancel: &AtomicBool) -> RunOut {
+    let fail = |error: String| RunOut {
+        status: "error".into(),
+        md: String::new(),
+        error,
+        engine: "gemini".into(),
+        model: req.model.clone(),
+        session_id: None,
+        cost: None,
+        tokens: Value::Null,
+        turns_used: None,
+    };
+    let Some(path) = agy_path() else {
+        return fail("이 PC에서 안티그래비티(Gemini)를 찾지 못했습니다".into());
+    };
+    if let Err(e) = fs::create_dir_all(&req.work_dir) {
+        return fail(format!("작업 폴더를 만들 수 없습니다: {e}"));
+    }
+    let mut cmd = new_command(&path);
+    cmd.args(["--model", &req.model, "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox", "--disable-slash-commands", "--print-timeout", "30m", "--print", ""]);
+    for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "PYTHONHOME"] {
+        cmd.env_remove(k);
+    }
+    cmd.current_dir(&req.work_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    apply_no_window(&mut cmd);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return fail(format!("안티그래비티를 실행할 수 없습니다: {e}")),
+    };
+    if let Some(mut si) = child.stdin.take() {
+        let line = format!("{}\n", json!({"event": "user", "message": {"role": "user", "content": req.user}}));
+        // 긴 글을 쓰는 동안 출력이 막히지 않게 따로 쓴다.
+        thread::spawn(move || {
+            let _ = si.write_all(line.as_bytes());
+        });
+    }
+    let stdout_rx = child.stdout.take().map(spawn_line_reader).unwrap_or_else(|| mpsc::channel().1);
+    let stderr_rx = child.stderr.take().map(spawn_line_reader).unwrap_or_else(|| mpsc::channel().1);
+    let mut result: Option<Value> = None;
+    let mut errs: Vec<String> = Vec::new();
+    let started = Instant::now();
+    let mut stopped = false;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            stopped = true;
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(AGY_TIMEOUT_S) {
+            emit(on, "error", "35분이 넘어 멈춤".into(), None);
+            kill_tree(child.id());
+            break;
+        }
+        while let Ok(s) = stderr_rx.try_recv() {
+            errs.push(s);
+            if errs.len() > 200 {
+                errs.remove(0);
+            }
+        }
+        match stdout_rx.recv_timeout(Duration::from_millis(CHANNEL_POLL_MS)) {
+            Ok(line) => {
+                let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+                match ev["event"].as_str() {
+                    Some("result") => result = Some(ev["result"].clone()),
+                    Some("step_update") => {
+                        let su = &ev["step_update"];
+                        let kind = su["step_type"].as_str().unwrap_or("");
+                        if su["state"] == "DONE" && kind != "user_input" {
+                            emit(on, "write", format!("Gemini: {}", if kind.is_empty() { "쓰는 중" } else { kind }), None);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if !child_running(&mut child) && matches!(stdout_rx.recv_timeout(Duration::from_millis(10)), Err(RecvTimeoutError::Disconnected)) {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if stopped {
+        kill_tree(child.id());
+    }
+    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+    if stopped {
+        let mut out = fail(String::new());
+        out.status = "stopped".into();
+        return out;
+    }
+    while let Ok(s) = stderr_rx.recv_timeout(Duration::from_millis(100)) {
+        errs.push(s);
+    }
+    let res = result.unwrap_or(Value::Null);
+    let md = res["response"].as_str().unwrap_or("").trim().to_string();
+    let tail = stderr_tail(&errs);
+    let err = [res["error"].as_str().unwrap_or(""), tail.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    if md.is_empty() || res["status"] == "ERROR" {
+        if agy_limit(&err) {
+            return fail(agy_limit_message(&err));
+        }
+        let why = if err.is_empty() { format!("종료 코드 {code}") } else { err };
+        return fail(truncate_chars(&format!("Gemini(안티그래비티) 실패: {why}"), 500));
+    }
+    let u = &res["usage"];
+    RunOut {
+        status: "done".into(),
+        md,
+        error: String::new(),
+        engine: "gemini".into(),
+        model: req.model.clone(),
+        session_id: None,
+        cost: None,
+        tokens: json!({"input_tokens": u["input_tokens"], "output_tokens": u["output_tokens"], "thinking_tokens": u["thinking_tokens"]}),
+        turns_used: res["num_turns"].as_i64(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // claude
 // ---------------------------------------------------------------------------
 

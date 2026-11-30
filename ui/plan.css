@@ -535,6 +535,21 @@ span.pl-src::after{content:none}
 .pl-study-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--pl-mut)}
 .pl-study-title{font-size:12.5px;color:var(--pl-fg2);overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}
 .pl-kind.pl-same{border-color:transparent;background:var(--pl-acc-soft);color:var(--pl-acc);font-weight:700}
+/* 모델 고르기·가져올 단락 고르기 (2026-11-30) */
+.pl-imp-models{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--pl-fg2)}
+.pl-imp-models .pl-seg{flex-wrap:wrap}
+.pl-imp-secs{display:flex;flex-direction:column;gap:8px;min-height:0;flex:1 1 auto}
+.pl-imp-tools,.pl-imp-acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px}
+.pl-imp-sum{color:var(--pl-mut);font-variant-numeric:tabular-nums}
+.pl-imp-sec-list{overflow-y:auto;min-height:80px;max-height:min(52vh,460px);border-top:1px solid var(--pl-line)}
+.pl-imp-sec{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 2px;border-bottom:1px solid var(--pl-line)}
+.pl-imp-sec > label{display:flex;align-items:flex-start;gap:8px;flex:1 1 240px;min-width:0;font-size:13px;line-height:1.5;cursor:pointer}
+.pl-imp-sec > label > input{margin-top:3px;flex:none}
+.pl-imp-sec-t{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.pl-imp-sec-n{flex:none;color:var(--pl-mut);font-size:12px;font-variant-numeric:tabular-nums}
+.pl-imp-sec > select{flex:none;max-width:100%;height:30px;padding:0 6px;font:inherit;font-size:12.5px;color:var(--pl-fg);
+  background:var(--pl-paper);border:1px solid var(--pl-line2);border-radius:var(--pl-r1,6px)}
+.pl-imp-sec:has(input:not(:checked)) > label{color:var(--pl-mut)}
 
 @media (pointer:coarse){
   .pl-root{--pl-hit:40px}

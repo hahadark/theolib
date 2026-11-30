@@ -141,9 +141,15 @@
       }
       return lsGet(LS_PLANS).some((p) => p.id === id);
     },
+    // 돌려주는 배열의 planModels [{id,name}] 은 AI 설계도를 쓸 때 고를 모델(Opus·Gemini 는 관리자만, 앱·서버가 정한다).
     async listStudies(ref) {
-      let app = [], web = [];
-      try { app = ((await invoke('study_list', { near: ref || '' })) || {}).items || []; } catch (e) { app = []; }
+      let app = [], web = [], models = [];
+      const addModels = (r) => ((r && r.plan_models) || []).forEach((m) => { if (!models.some((x) => x.id === m.id)) models.push(m); });
+      try {
+        const a = (await invoke('study_list', { near: ref || '' })) || {};
+        app = a.items || [];
+        addModels(a);
+      } catch (e) { app = []; }
       let st = null;
       try { st = await invoke('web_status'); } catch (e) { st = null; }
       if (st && st.logged_in) {
@@ -152,10 +158,13 @@
         try {
           const r = await Promise.race([api('GET', '/api/study/list' + (ref ? '?ref=' + encodeURIComponent(ref) : '')), late]);
           web = (r && r.items) || [];
+          addModels(r);
           if (!r) toast('서재 서버가 늦어 이 PC의 연구만 보여 드립니다');
         } catch (e) { web = []; }
       }
-      return app.concat(web.filter((x) => !String(x.id || '').startsWith('app-')));
+      const items = app.concat(web.filter((x) => !String(x.id || '').startsWith('app-')));
+      items.planModels = models;
+      return items;
     },
     async getStudy(id) {
       if (isApp(id)) {
@@ -167,6 +176,7 @@
     },
     async studyPlan(id, o) {
       const body = { id, plan_id: (o && o.plan_id) || '' };
+      if (o && o.model) body.model = o.model;
       if (isApp(id)) {
         const out = await invoke('study_plan', { d: body });
         const r = (out && out.body) || {};

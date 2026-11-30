@@ -35,7 +35,7 @@
   }
 
   /* ------------------------------------------------------------ 작은 도구 */
-  var KINDS = { verse: '성경', comm: '주석', lex: '사전', article: '소논문', page: '책', ai: 'AI 연구', memo: '메모', web: '웹', own: '직접' };
+  var KINDS = { verse: '성경', comm: '주석', lex: '사전', article: '소논문', page: '책', illus: '예화', apply: '적용', ai: 'AI 연구', memo: '메모', web: '웹', own: '직접' };
   var BRANCH_LABEL = { intro: '서론', outro: '결론', more: '더 공부할 것' };
   var seq = 0;
 
@@ -230,7 +230,6 @@
 
   /* ------------------------------------------------------------ AI 연구에서 가져오기 (2026-11-30)
      host.listStudies·getStudy·studyPlan·studyPlanSaved 가 있는 곳(웹)에서만 쓴다. 앱 host 에 없으면 단추도 보이지 않는다. */
-  var READ_LINK = /\[([^\]]+)\]\(#\/(?:read|view)\/([\w-]+)\/(\d+)\)/g;
   function mdToPlain(md) {                                // 연구 글 → 항목에 넣을 맨글(링크는 이름만)
     return String(md || '').replace(/\r/g, '').split('\n').filter(function (l) { return !/^\s*\|?\s*:?-{3,}/.test(l) && !/^\s*-{3,}\s*$/.test(l); }).map(function (l) {
       l = l.replace(/\[([^\]]+)\]\((?:#\/|https?:)[^)]*\)/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2').replace(/`([^`]+)`/g, '$1');
@@ -245,43 +244,275 @@
     var m = job.mode || 'passage';
     return m === 'passage' || (m === 'papers' && !(job.papers && job.papers.kind === 'topic'));
   }
-  // 통째로 붙이기: 끝난 차례(설계도 차례 빼고)의 글을 단락(##)마다 항목 하나로. 단락 안의 서재 출처 링크는 그 아래 항목으로 살린다.
-  function studyToItems(job, room) {
-    var out = [], left = room;
-    var label = job.mode === 'papers' ? 'AI 논문 연구' : 'AI 본문연구';
-    (job.turns || []).forEach(function (t) {
-      if (t.status !== 'done' || !t.md || t.kind === 'plan' || left <= 0) return;
-      var md = stripChoices(t.md), secs = [], cur = { title: t.q ? '이어서 묻기: ' + t.q.replace(/\s+/g, ' ').slice(0, 60) : '요약', lines: [] };
-      md.split('\n').forEach(function (l) {
-        var h = l.match(/^#{2,3}\s+(.*)$/);
-        if (h) { secs.push(cur); cur = { title: (t.q ? '이어서 묻기 · ' : '') + h[1].replace(/\*\*/g, '').trim(), lines: [] }; }
+  /* 통째로 붙이기 (2026-11-30 다시 씀, 사관님 평 '너무 대충 가져온다'): AI 를 부르지 않고 규칙으로
+     - 연구 글을 문단·목록 줄·표 줄·인용(>) 단위로 잘게 나눈다. 링크가 둘 이상인 문단은 문장마다 나눠 '그 문장 + 그 출처'를 한 항목에 담는다.
+     - 단락(##)·소단락(###, 굵은 글씨 한 줄 제목)마다 묶음을 만든다. 서론·대지 n·결론 묶음은 설계도의 그 칸에, 나머지는 '가져온 연구'(자료) 칸에
+       단락 제목을 부모 항목으로 두고 그 아래에 넣는다.
+     - 종류: 원어 풀이(lex)·주석(comm)·책(page)·논문(article)·성경(verse)·예화(illus)·적용(apply)·그 밖(ai). 단락 제목과 내용으로 판단한다. */
+  var MDLINK = /\[([^\]]+)\]\((#\/[^)\s]+|https?:\/\/[^)\s]+)\)/g;
+  var GREEK_HEB = /[Ͱ-Ͽἀ-῿֐-׿]/;
+  function linkOfHref(h) {
+    h = String(h || '');
+    var m = /#\/(?:read|view)\/([\w-]+)\/(?:p\.?\s*)?(\d+)/.exec(h);
+    if (m) return { t: 'page', book: m[1], page: +m[2] || 1 };
+    m = /#\/bible\?b=(\d+)&c=(\d+)(?:&v=(\d+))?/.exec(h);
+    if (m) return { t: 'ref', bk: +m[1], ch: +m[2], v: +(m[3] || 0) };
+    m = /#\/study\/([\w-]+)/.exec(h);
+    if (m) return { t: 'study', id: m[1] };
+    if (/^https?:\/\//.test(h)) return { t: 'url', url: h.slice(0, 500) };
+    return null;
+  }
+  function inlinePlain(s) {                               // 한 줄 안의 마크다운 → 맨글(링크는 이름만)
+    return String(s || '').replace(MDLINK, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2')
+      .replace(/`([^`]+)`/g, '$1').replace(/\s+/g, ' ').trim();
+  }
+  function cleanTitle(s) { return inlinePlain(s).replace(/^[#\s]+/, '').replace(/\s*[:：]\s*$/, '').trim(); }
+  function linksIn(md) {                                  // [이름](주소) 들(같은 주소는 한 번)
+    var out = [], seen = {}, m;
+    MDLINK.lastIndex = 0;
+    while ((m = MDLINK.exec(md))) {
+      var lk = linkOfHref(m[2]);
+      if (!lk) continue;
+      var k = m[2].replace(/\/p\.?\s*(\d+)/, '/$1');
+      if (seen[k]) continue;
+      seen[k] = 1;
+      out.push({ name: inlinePlain(m[1]), link: lk });
+    }
+    return out;
+  }
+  // 문장 나누기: 괄호·대괄호·따옴표 밖의 . ! ? 뒤 빈칸에서. 앞 글자가 영문·숫자면(F.F. Bruce, p. 3) 나누지 않는다.
+  function sentences(md) {
+    var out = [], d = 0, q = false, start = 0, i, c;
+    for (i = 0; i < md.length; i++) {
+      c = md[i];
+      if (c === '(' || c === '[' || c === '“') d++;
+      else if ((c === ')' || c === ']' || c === '”') && d > 0) d--;
+      else if (c === '"') q = !q;
+      else if ((c === '.' || c === '!' || c === '?') && !d && !q && /\s/.test(md[i + 1] || '') && !/[A-Za-z0-9]/.test(md[i - 1] || '')) {
+        out.push(md.slice(start, i + 1).trim()); start = i + 1;
+      }
+    }
+    if (md.slice(start).trim()) out.push(md.slice(start).trim());
+    return out;
+  }
+  var LONG_QUOTE = /[“"][^”"]{15,}[”"]/;
+  // 글 덩이(문단·목록 줄) 하나 → 항목 거리 [{md, links}]. 링크가 둘 이상이거나 긴 문단 속 인용이면 문장 묶음마다 나눈다.
+  function chunksOf(md) {
+    var links = linksIn(md);
+    var split = links.length > 1 || (LONG_QUOTE.test(md) && md.length > 300);
+    if (!split) return [{ md: md, links: links }];
+    var out = [], buf = [];
+    sentences(md).forEach(function (s) {
+      buf.push(s);
+      if (linksIn(s).length || LONG_QUOTE.test(s)) { var b = buf.join(' '); out.push({ md: b, links: linksIn(b) }); buf = []; }
+    });
+    if (buf.length) { var r = buf.join(' '); out.push({ md: r, links: linksIn(r) }); }
+    return out;
+  }
+  function kindOf(text, lk, ctx) {
+    var T = ctx.sec + ' ' + ctx.grp, name = lk ? lk.name : '';
+    if (/^(은혜|응답|반응|열매)\s*[:：]/.test(text) || /^적용/.test(text)) return 'apply';
+    if (/^예화/.test(text) || /예화|일화/.test(T)) return 'illus';
+    if (/원어|낱말|단어|어휘/.test(T)) return 'lex';
+    if (/^본문( 근거)?\s*[:：]/.test(text) || (lk && lk.link.t === 'ref')) return 'verse';
+    if (GREEK_HEB.test(text) && !(lk && lk.link.t === 'page')) return 'lex';
+    if (lk && lk.link.t === 'page') {
+      if (/논문|학술지|HTS|Journal|Studies|Review|Theolog/i.test(name) || /^pa/.test(lk.link.book)) return 'article';
+      if (/^sr/.test(lk.link.book) || /설교/.test(name)) return 'page';
+      if (/주석|주해|강해|Commentary|NAC|BST|원어성경|NIV|ESV|Word Biblical/i.test(name) || /주석|해설|주해|견해|쟁점/.test(T)) return 'comm';
+      return 'page';
+    }
+    if (/적용/.test(ctx.grp)) return 'apply';
+    return 'ai';
+  }
+  // 묶음(단락) 제목 → 설계도 칸. {t:'intro'|'point'|'outro'|'more', n}
+  var NUM_KO = { '첫': 1, '첫째': 1, '둘': 2, '둘째': 2, '두': 2, '셋': 3, '셋째': 3, '세': 3, '넷': 4, '넷째': 4, '네': 4, '다섯': 5, '다섯째': 5 };
+  function slotOf(title) {
+    var s = cleanTitle(title).replace(/^(\d+[.)]\s*)+/, ''), m;
+    if (/^(서론|도입|들어가며|여는 말)/.test(s)) return { t: 'intro' };
+    if ((m = /^(?:대지|요점|point)\s*(\d+)/i.exec(s)) || (m = /^(\d+)\s*대지/.exec(s))) return { t: 'point', n: +m[1] };
+    if ((m = /^(첫째|둘째|셋째|넷째|다섯째|첫|둘|셋|넷|두|세|네)\s*(?:번째\s*)?대지/.exec(s))) return { t: 'point', n: NUM_KO[m[1]] };
+    if (/^(결론|맺음|맺는 말|마무리|나가며)/.test(s)) return { t: 'outro' };
+    return { t: 'more' };
+  }
+  function pointName(title) {                             // '대지 1. 같은 말씀 (54절): 진단' → '같은 말씀 (54절): 진단'
+    return cleanTitle(title).replace(/^(\d+[.)]\s*)+/, '').replace(/^(?:(?:대지|요점)\s*\d+|\d+\s*대지|\S+째\s*대지)\s*[.:：·\-–—]?\s*/, '').slice(0, 80);
+  }
+  // 연구 글 하나 → 덩이(block) 목록: {type:'p'|'li'|'quote'|'row'|'h', depth, md}
+  function blocksOf(lines) {
+    var out = [], cur = null, table = null;
+    function end() { if (cur) out.push(cur); cur = null; }
+    lines.forEach(function (l) {
+      if (/^\s*$/.test(l)) { end(); table = null; return; }
+      if (/^\s*-{3,}\s*$/.test(l) || /^\s*\|?\s*:?-{3,}/.test(l)) { end(); return; }
+      var h = /^#{3,6}\s+(.*)$/.exec(l);
+      if (h) { end(); table = null; out.push({ type: 'h', md: h[1] }); return; }
+      if (/^\s*\|.*\|\s*$/.test(l)) {
+        end();
+        var cells = l.trim().replace(/^\||\|$/g, '').split('|').map(function (x) { return x.trim(); });
+        if (!table) { table = cells.map(inlinePlain); return; }
+        out.push({ type: 'row', depth: 0, md: cells.map(function (c, i) { return c ? (table[i] ? table[i] + ': ' : '') + c : ''; }).filter(Boolean).join(' / ') });
+        return;
+      }
+      table = null;
+      var q = /^\s*>\s?(.*)$/.exec(l);
+      if (q) {
+        if (cur && cur.type === 'quote') cur.md += ' ' + q[1]; else { end(); cur = { type: 'quote', depth: 0, md: q[1] }; }
+        return;
+      }
+      var b = /^\*\*([^*]+)\*\*\s*[:：]?\s*$/.exec(l.trim());    // 굵은 글씨 한 줄 = 소제목
+      if (b && !/^\s*([-*+]|\d+[.)])\s/.test(l)) { end(); out.push({ type: 'h', md: b[1] }); return; }
+      var li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(l);
+      if (li) { end(); cur = { type: 'li', depth: li[1].replace(/\t/g, '  ').length >= 2 ? 1 : 0, md: li[3] }; return; }
+      if (cur && cur.type !== 'quote') cur.md += ' ' + l.trim();
+      else { end(); cur = { type: 'p', depth: 0, md: l.trim() }; }
+    });
+    end();
+    return out;
+  }
+  // 연구 → 묶음 목록 [{key, title, sec, slot:{t,n}, name, entries:[{text, kind, src, link, kids:[entry]}]}]
+  function studySections(job) {
+    var label = job.mode === 'papers' ? 'AI 논문 연구' : job.mode === 'topic' ? 'AI 주제 연구' : 'AI 본문연구';
+    var out = [], stLink = { t: 'study', id: job.id };
+    (job.turns || []).forEach(function (t, ti) {
+      if (t.status !== 'done' || !t.md || t.kind === 'plan') return;
+      var pre = t.q ? '이어서 묻기: ' + t.q.replace(/\s+/g, ' ').slice(0, 40) + ' · ' : '';
+      var secs = [], cur = { title: t.q ? '이어서 묻기: ' + t.q.replace(/\s+/g, ' ').slice(0, 60) : '요약', lines: [] };
+      stripChoices(t.md).replace(/\r/g, '').split('\n').forEach(function (l) {
+        var h = /^##\s+(.*)$/.exec(l);
+        if (h) { secs.push(cur); cur = { title: pre + cleanTitle(h[1]), lines: [] }; }
         else if (!/^#\s/.test(l)) cur.lines.push(l);
       });
       secs.push(cur);
-      secs.forEach(function (s) {
-        var body = s.lines.join('\n'), text = mdToPlain(body);
-        if (!text || left <= 0) return;
-        var kids = [], seen = {}, m;
-        READ_LINK.lastIndex = 0;
-        while ((m = READ_LINK.exec(body)) && kids.length < 15) {
-          var k = m[2] + ':' + m[3];
-          if (seen[k]) continue;
-          seen[k] = 1;
-          kids.push(newItem({ text: m[1].replace(/\*\*/g, ''), src: '서재 p.' + m[3], kind: 'page', link: { t: 'page', book: m[2], page: +m[3] } }));
+      secs.forEach(function (s, si) {
+        var grp = null, last = null;
+        function open(title, sub) {
+          var full = sub ? s.title + ' · ' + cleanTitle(sub) : s.title, slot = slotOf(sub || s.title.replace(pre, ''));
+          grp = { key: ti + '.' + si + '.' + out.length, label: label, title: full, sec: s.title, slot: slot, name: slot.t === 'point' ? pointName(sub || s.title) : '', entries: [] };
+          out.push(grp); last = null;
         }
-        for (var i = 0; i < text.length && left > 0; i += MAX_TEXT) {
-          var it = newItem({ text: text.slice(i, i + MAX_TEXT), src: label + ' · ' + s.title + (i ? ' (이어서)' : ''), kind: 'ai', link: { t: 'study', id: job.id } });
-          left -= 1;
-          if (!i) { it.children = kids.slice(0, Math.max(0, left)); left -= it.children.length; }
-          out.push(it);
-        }
+        open('', '');
+        blocksOf(s.lines).forEach(function (b) {
+          if (b.type === 'h') { open('', b.md); return; }
+          var ctx = { sec: s.title, grp: grp.title };
+          chunksOf(b.md).forEach(function (c, ci) {
+            var text = inlinePlain(c.md);
+            if (!text) return;
+            var lk = c.links[0] || null;
+            var e = { text: text, kind: kindOf(text, lk, ctx), src: lk ? lk.name : label + ' · ' + shortTitle(grp.title), link: lk ? lk.link : stLink, kids: [] };
+            if (b.type === 'quote' && /^한 줄 요약/.test(text)) e.kind = 'ai';
+            c.links.slice(1).forEach(function (x) {
+              e.kids.push({ text: x.name, kind: kindOf(x.name, x, ctx), src: x.name, link: x.link, kids: [] });
+            });
+            if (b.depth && last) last.kids.push(e);           // 들여 쓴 목록 줄 → 앞 줄의 하위 항목
+            else { grp.entries.push(e); if (!ci) last = e; }
+          });
+        });
       });
     });
+    return out.filter(function (g) { return g.entries.length; });
+  }
+  function shortTitle(t) {                               // 출처 칸에는 묶음 제목의 끝 부분만 짧게
+    var parts = String(t || '').replace(/\s*\([^()]*\)/g, '').split(' · '), s = parts[parts.length - 1].trim();
+    return s.length > 40 ? s.slice(0, 39) + '…' : s;
+  }
+  function entryCount(e) { return 1 + e.kids.reduce(function (a, k) { return a + entryCount(k); }, 0); }
+  function sectionCount(g, asGroup) { return (asGroup ? 1 : 0) + g.entries.reduce(function (a, e) { return a + entryCount(e); }, 0); }
+  function toItem(e) { return newItem({ text: e.text, src: e.src, kind: e.kind, link: e.link }); }
+  function flatEntries(e, depth, out) {                   // 손자 이하는 펴서 하위 항목으로(설계도는 두 단계)
+    out.push({ e: e, depth: depth });
+    e.kids.forEach(function (k) { flatEntries(k, depth + 1, out); });
+    return out;
+  }
+  function splitLong(e) {                                 // 4000자 넘는 글은 자르지 않고 '(이어서)' 항목으로
+    var out = [], t = e.text;
+    for (var i = 0; i < t.length; i += MAX_TEXT) out.push({ text: t.slice(i, i + MAX_TEXT), kind: e.kind, src: e.src + (i ? ' (이어서)' : ''), link: e.link });
+    return out.length ? out : [e];
+  }
+  // 묶음들을 설계도에 넣는다. pick: {key: 'auto'|'intro'|'point:N'|'outro'|'more'|'skip'}. 반환 {added, byBranch, dropped:[{title, n}]}
+  function placeSections(plan, secs, pick, opt) {
+    opt = opt || {};
+    var room = MAX_ITEMS - countItems(plan), res = { added: 0, by: {}, dropped: [] };
+    var label = opt.label || 'AI 연구';
+    function br(kind) {
+      var b = plan.branches.filter(function (x) { return x.kind === kind; })[0];
+      if (b) return b;
+      b = newBranch(kind);
+      if (kind === 'intro') plan.branches.unshift(b);
+      else if (kind === 'more') { b.name = '가져온 연구'; plan.branches.push(b); }
+      else {                                              // outro: 더 공부할 것 앞
+        var mi = plan.branches.findIndex(function (x) { return x.kind === 'more'; });
+        plan.branches.splice(mi < 0 ? plan.branches.length : mi, 0, b);
+      }
+      return b;
+    }
+    function point(n) {
+      var pts = plan.branches.filter(function (x) { return x.kind === 'point'; });
+      while (pts.length < n && pts.length < MAX_POINTS) {
+        var b = newBranch('point'), last = pts[pts.length - 1];
+        var at = last ? plan.branches.indexOf(last) + 1 : plan.branches.filter(function (x) { return x.kind === 'intro'; }).length;
+        plan.branches.splice(at, 0, b); pts.push(b);
+      }
+      return pts[n - 1] || null;
+    }
+    function drop(g, n) { if (n > 0) res.dropped.push({ title: g.title, n: n }); }
+    secs.forEach(function (g) {
+      var p = pick && pick[g.key] || 'auto';
+      if (p === 'skip') return;
+      var slot = p === 'auto' ? g.slot : p.indexOf('point:') === 0 ? { t: 'point', n: +p.slice(6) } : { t: p };
+      var b = slot.t === 'intro' ? br('intro') : slot.t === 'outro' ? br('outro') : slot.t === 'point' ? point(slot.n) : null;
+      if (b && slot.t === 'point' && !b.name && g.name && g.slot.t === 'point') b.name = g.name;
+      if (b) {                                            // 서론·대지·결론 칸: 목록 줄이 그대로 항목, 들여 쓴 줄은 하위 항목
+        var left = sectionCount(g);
+        g.entries.forEach(function (e) {
+          splitLong(e).forEach(function (part, pi) {
+            if (room <= 0) return;
+            var it = toItem(part); room--; res.added++; left--;
+            if (!pi) flatEntries(e, 0, []).slice(1).forEach(function (f) {
+              splitLong(f.e).forEach(function (fp) { if (room > 0) { it.children.push(toItem(fp)); room--; res.added++; left--; } });
+            });
+            b.items.push(it);
+          });
+        });
+        res.by[kindLabel(plan, b)] = (res.by[kindLabel(plan, b)] || 0) + 1;
+        drop(g, left);
+        return;
+      }
+      // 자료 칸: 단락 제목이 부모 항목, 그 아래에 하나하나
+      if (room <= 0) { drop(g, sectionCount(g, true)); return; }
+      var m = br('more');
+      var parent = newItem({ text: g.title, src: (g.label || label) + ' · 단락', kind: 'ai', link: opt.studyLink || null });
+      room--; res.added++;
+      var lost = 0;
+      g.entries.forEach(function (e) {
+        flatEntries(e, 0, []).forEach(function (f) {
+          splitLong(f.e).forEach(function (fp) {
+            if (room <= 0) { lost++; return; }
+            var it = toItem(fp);
+            if (f.depth) it.text = '· ' + it.text;
+            parent.children.push(it); room--; res.added++;
+          });
+        });
+      });
+      m.items.push(parent);
+      res.by[dispName(plan, m)] = (res.by[dispName(plan, m)] || 0) + 1;
+      drop(g, lost);
+    });
+    return res;
+  }
+  // 예전 이름(다른 곳에서 부를 수 있게): 연구 → 자료 칸에 넣을 항목들
+  function studyToItems(job, room) {
+    var tmp = normPlan({ branches: [{ kind: 'more', items: [] }] });
+    var secs = studySections(job), pick = {};
+    secs.forEach(function (g) { pick[g.key] = 'more'; });
+    placeSections(tmp, secs, pick, { studyLink: { t: 'study', id: job.id } });
+    var items = tmp.branches[0].items, out = [], left = room;
+    items.forEach(function (it) { if (left > 0) { it.children = it.children.slice(0, Math.max(0, left - 1)); left -= 1 + it.children.length; out.push(it); } });
     return out;
   }
   function studySummary(job) {                           // 보고서의 '> 한 줄 요약:' → 중심 사상 후보
     var t = (job.turns || [])[0], m = t && /^>\s*(?:\*\*)?한 줄 요약(?:\*\*)?\s*[:：]\s*(.+)$/m.exec(t.md || '');
-    return m ? mdToPlain(m[1]).replace(/^[\s*]+|[\s*]+$/g, '').slice(0, 300) : '';     // '> **한 줄 요약:** …' 의 남은 ** 도 뺀다
+    return m ? mdToPlain(m[1].replace(/^\*\*\s*/, '')).replace(/^[\s*]+|[\s*]+$/g, '').slice(0, 300) : '';     // '> **한 줄 요약:** …' 의 남은 ** 도 뺀다
   }
   function fillFromAi(cur, ai) {                          // 빈 설계도를 AI 설계도로 채운다(아이디·설교 정보는 지금 것)
     cur.title = cur.title || ai.title; cur.ref = cur.ref || ai.ref; cur.big = cur.big || ai.big;
@@ -353,7 +584,7 @@
       save: 'saved', dirty: false, timer: 0, saving: false, savingP: null,
       menu: null, editor: null, drag: null, q: '', draftClip: null, map: null, infoId: uid('pl-info-'),
       mapViewOn: false, clipChain: Promise.resolve(), ro: null, pendingFocus: null,
-      modal: null, impMode: 'paste', impList: null, impBusy: false, aiWait: null, aiTimer: 0, synced: false
+      modal: null, impMode: 'paste', impList: null, impBusy: false, impSecs: null, impModels: null, impModel: '', aiWait: null, aiTimer: 0, synced: false
     };
     var web = host && host.kind === 'web';
     var canImport = !!(host && host.listStudies && host.getStudy);   // 연구 가져오기(웹 host 만)
@@ -1334,13 +1565,31 @@
 
     /* ---------------------------------------------------- 연구 가져오기 */
     var IMP_DESC = {
-      paste: '연구 보고서를 단락마다 항목 하나로 「가져온 연구」 가지에 그대로 넣습니다. 단락 안의 서재 출처는 그 아래 항목으로 붙어 누르면 열립니다. AI를 부르지 않습니다.',
-      ai: 'AI가 연구를 읽고 서론·대지·결론 칸에 맞춰 설계도를 씁니다(그 연구와 같은 AI, 보통 1~3분). 적용은 은혜 → 반응 → 열매로 쓰고 연구의 출처 링크를 살립니다. 이 설계도가 비어 있으면 여기에 채우고, 이미 쓴 내용이 있으면 새 설계도로 넣습니다.'
+      paste: '연구 글을 문단·목록 줄마다 항목으로 잘게 나눠 넣습니다. 인용과 링크가 있는 문장은 그 출처와 함께 한 항목이 되고, 종류(원어·주석·책·논문·성경·예화·적용)를 붙입니다. 연구의 서론·대지·결론은 설계도의 그 칸에, 나머지는 「가져온 연구」 칸에 단락별로 넣습니다. 연구를 고른 뒤 가져올 단락과 칸을 고를 수 있습니다. AI를 부르지 않습니다.',
+      ai: 'AI가 연구 전체를 읽고 인용·원어·주석 견해·예화·적용을 빠짐없이 서론·대지·결론 칸에 옮겨 담습니다(요약하지 않음, 보통 2~6분). 인용은 원문 그대로, 출처 링크는 그대로 살리고, 대지에 못 넣은 자료는 「더 공부할 것」에 남깁니다. 적용은 은혜 → 반응 → 열매. 이 설계도가 비어 있으면 여기에 채우고, 이미 쓴 내용이 있으면 새 설계도로 넣습니다.'
     };
+    var MODEL_KEY = 'tl_plan_model';
     function closeImport() {
       if (!S.modal) return;
-      S.modal.remove(); S.modal = null;
+      S.modal.remove(); S.modal = null; S.impSecs = null;
       var b = $('.pl-head .pl-import'); if (b) b.focus();
+    }
+    function modelsHTML() {
+      var ms = S.impModels || [];
+      if (ms.length < 2) return '';
+      if (!ms.some(function (m) { return m.id === S.impModel; })) S.impModel = ms[0].id;
+      return '<div class="pl-imp-models"><span>모델</span><div class="pl-seg" role="radiogroup" aria-label="설계도를 쓸 AI 모델">' +
+        ms.map(function (m) {
+          var on = m.id === S.impModel;
+          return '<button type="button" role="radio" data-model="' + esc(m.id) + '" class="' + (on ? 'pl-on' : '') + '" aria-checked="' + on + '">' + esc(m.name) + '</button>';
+        }).join('') + '</div></div>';
+    }
+    function setImpModel(id) {
+      S.impModel = id;
+      try { localStorage.setItem(MODEL_KEY, id); } catch (e) { /* 못 적어도 이번만 쓰면 된다 */ }
+      $$('.pl-imp-models button', S.modal).forEach(function (b) {
+        var on = b.dataset.model === id; b.classList.toggle('pl-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
     }
     function setImpMode(m) {
       S.impMode = m === 'ai' ? 'ai' : 'paste';
@@ -1349,21 +1598,25 @@
         var on = b.dataset.mode === S.impMode; b.classList.toggle('pl-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false');
       });
       $('.pl-imp-desc', S.modal).textContent = IMP_DESC[S.impMode];
+      var mw = $('.pl-imp-modelwrap', S.modal);
+      if (mw) mw.innerHTML = S.impMode === 'ai' ? modelsHTML() : '';
     }
     function impStatus(msg) { var st = S.modal && $('.pl-imp-st', S.modal); if (st) st.textContent = msg || ''; }
     async function openImport() {
       if (!canImport || !S.plan) return;
       if (S.editor) commitEditor(true);
       closeImport();
+      if (!S.impModel) { try { S.impModel = localStorage.getItem(MODEL_KEY) || 'sonnet'; } catch (e) { S.impModel = 'sonnet'; } }
       var el = document.createElement('div');
       el.className = 'pl-modal-back';
       el.innerHTML = '<div class="pl-modal" role="dialog" aria-modal="true" aria-label="연구 가져오기">' +
         '<div class="pl-modal-head"><b>연구 가져오기</b><span class="pl-grow"></span><button type="button" class="pl-ib pl-modal-x" aria-label="닫기" title="닫기">' + ic('x') + '</button></div>' +
         '<div class="pl-seg pl-imp-mode" role="radiogroup" aria-label="가져오는 방법">' +
         '<button type="button" role="radio" data-mode="paste">통째로 붙이기</button><button type="button" role="radio" data-mode="ai">AI로 칸에 맞춰 채우기</button></div>' +
-        '<p class="pl-imp-desc"></p><p class="pl-imp-st" role="status"></p>' +
-        '<p class="pl-imp-note">이 계정의 지난 AI 본문 연구·논문 연구입니다. 같은 본문을 다룬 연구가 먼저 보입니다.</p>' +
+        '<p class="pl-imp-desc"></p><div class="pl-imp-modelwrap"></div><p class="pl-imp-st" role="status"></p>' +
+        '<p class="pl-imp-note pl-imp-listnote">이 계정의 지난 AI 본문 연구·논문 연구입니다. 같은 본문을 다룬 연구가 먼저 보입니다.</p>' +
         '<ul class="pl-studies"><li class="pl-studies-msg">불러오는 중…</li></ul></div>';
+      el.addEventListener('change', onImpChange);
       root.appendChild(el);
       S.modal = el;
       setImpMode(S.impMode);
@@ -1372,6 +1625,8 @@
       var list;
       try { list = (await P_(host.listStudies(S.plan.ref || ''))) || []; } catch (e) { list = null; }
       if (S.modal !== el) return;
+      S.impModels = (list && list.planModels) || [];
+      setImpMode(S.impMode);
       var ul = $('.pl-studies', el);
       if (!list) { ul.innerHTML = '<li class="pl-studies-msg">연구 목록을 불러오지 못했습니다. 집 PC가 꺼져 있으면 연구를 볼 수 없습니다.</li>'; return; }
       list = list.filter(function (x) { return x && x.has_done; });
@@ -1393,39 +1648,117 @@
       try { if (S.impMode === 'ai') await importAi(id); else await importPaste(id); }
       finally { S.impBusy = false; }
     }
+    // 통째로 붙이기 2단계: 연구의 단락을 보이고, 가져올 것과 넣을 칸을 고르게 한다(기본: 모두, 칸은 자동)
+    function slotLabel(slot) {
+      return slot.t === 'intro' ? '서론' : slot.t === 'outro' ? '결론' : slot.t === 'point' ? '대지 ' + slot.n : '가져온 연구';
+    }
+    function secOptions(g, maxPt) {
+      var o = '<option value="auto">자동 (' + esc(slotLabel(g.slot)) + ')</option><option value="intro">서론</option>';
+      for (var i = 1; i <= maxPt; i++) o += '<option value="point:' + i + '">대지 ' + i + '</option>';
+      return o + '<option value="outro">결론</option><option value="more">가져온 연구(자료)</option>';
+    }
+    function impRow(key, what) { return S.modal && $('.pl-imp-sec ' + what + '[data-key="' + key + '"]', S.modal); }
+    function impTotal() {
+      var I = S.impSecs;
+      if (!I || !S.modal) return;
+      var n = 0;
+      I.secs.forEach(function (g) {
+        var cb = impRow(g.key, 'input');
+        if (!cb || !cb.checked) return;
+        var sel = impRow(g.key, 'select'), v = sel ? sel.value : 'auto';
+        var t = v === 'auto' ? g.slot.t : v.split(':')[0];
+        n += sectionCount(g, t === 'more');
+      });
+      var room = MAX_ITEMS - countItems(S.plan), sum = $('.pl-imp-sum', S.modal);
+      if (sum) sum.textContent = '고른 항목 ' + num(n) + '개 · 남은 자리 ' + num(room) + '개' + (n > room ? ' (넘치는 ' + num(n - room) + '개는 넣지 못합니다)' : '');
+    }
+    function onImpChange(e) {
+      if (e.target.closest && e.target.closest('.pl-imp-sec')) impTotal();
+    }
     async function importPaste(id) {
       impStatus('가져오는 중…');
       var job = null;
       try { job = await P_(host.getStudy(id)); } catch (e) { job = null; }
-      if (!S.alive || !S.plan) return;
+      if (!S.alive || !S.plan || !S.modal) return;
       if (!job || !job.turns) { impStatus('연구를 불러오지 못했습니다'); return; }
-      var room = MAX_ITEMS - countItems(S.plan);
-      if (room <= 0) { impStatus(''); limitHit(); return; }
-      var items = studyToItems(job, room);
-      if (!items.length) { impStatus('가져올 글이 없습니다'); return; }
-      var p = S.plan, b = p.branches.filter(function (x) { return x.kind === 'more'; })[0];
-      if (!b) { b = newBranch('more'); b.name = '가져온 연구'; p.branches.push(b); }
-      items.forEach(function (it) { b.items.push(it); });
+      if (MAX_ITEMS - countItems(S.plan) <= 0) { impStatus(''); limitHit(); return; }
+      var secs = studySections(job);
+      if (!secs.length) { impStatus('가져올 글이 없습니다'); return; }
+      impStatus('');
+      var maxPt = Math.max(3, S.plan.branches.filter(function (b) { return b.kind === 'point'; }).length,
+        secs.reduce(function (a, g) { return g.slot.t === 'point' ? Math.max(a, g.slot.n) : a; }, 0));
+      maxPt = Math.min(maxPt, MAX_POINTS);
+      S.impSecs = { job: job, secs: secs };
+      var box = document.createElement('div');
+      box.className = 'pl-imp-secs';
+      box.innerHTML = '<p class="pl-imp-note"><b>' + esc(job.ref || '') + '</b>: 가져올 단락과 넣을 칸을 고르세요. 「자동」은 연구의 서론·대지·결론을 설계도의 그 칸에, 나머지는 「가져온 연구」에 넣습니다.</p>' +
+        '<div class="pl-imp-tools"><button type="button" class="pl-link pl-imp-all">모두 고르기</button><button type="button" class="pl-link pl-imp-none">모두 빼기</button>' +
+        '<span class="pl-grow"></span><span class="pl-imp-sum" aria-live="polite"></span></div>' +
+        '<ul class="pl-imp-sec-list">' + secs.map(function (g) {
+          var n = sectionCount(g, g.slot.t === 'more');
+          return '<li class="pl-imp-sec"><label><input type="checkbox" data-key="' + esc(g.key) + '" checked><span class="pl-imp-sec-t">' + esc(g.title) + '</span>' +
+            '<span class="pl-imp-sec-n">' + num(n) + '개</span></label>' +
+            '<select data-key="' + esc(g.key) + '" aria-label="' + esc(g.title) + ' 넣을 칸">' + secOptions(g, maxPt) + '</select></li>';
+        }).join('') + '</ul>' +
+        '<div class="pl-imp-acts"><button type="button" class="pl-btn pl-btn-sm pl-imp-back">다른 연구 고르기</button><span class="pl-grow"></span>' +
+        '<button type="button" class="pl-btn pl-btn-sm pl-btn-primary pl-imp-go">가져오기</button></div>';
+      ['.pl-studies', '.pl-imp-listnote', '.pl-imp-mode'].forEach(function (s) { var x = $(s, S.modal); if (x) x.hidden = true; });
+      $('.pl-modal', S.modal).appendChild(box);
+      impTotal();
+      var go = $('.pl-imp-go', box); if (go) go.focus();
+    }
+    function impBack() {
+      var box = S.modal && $('.pl-imp-secs', S.modal);
+      if (box) box.remove();
+      S.impSecs = null;
+      ['.pl-studies', '.pl-imp-listnote', '.pl-imp-mode'].forEach(function (s) { var x = S.modal && $(s, S.modal); if (x) x.hidden = false; });
+      impStatus('');
+    }
+    function impCheckAll(on) {
+      $$('.pl-imp-sec input[type="checkbox"]', S.modal).forEach(function (c) { c.checked = on; });
+      impTotal();
+    }
+    function applyPaste() {
+      var I = S.impSecs;
+      if (!I || !S.plan) return;
+      if (S.editor) commitEditor(true);
+      var job = I.job, pick = {}, any = false;
+      I.secs.forEach(function (g) {
+        var cb = impRow(g.key, 'input'), sel = impRow(g.key, 'select');
+        pick[g.key] = cb && cb.checked ? (sel ? sel.value : 'auto') : 'skip';
+        if (pick[g.key] !== 'skip') any = true;
+      });
+      if (!any) { impStatus('가져올 단락을 하나 이상 골라 주세요'); return; }
+      var p = S.plan;
+      var res = placeSections(p, I.secs, pick, { studyLink: { t: 'study', id: job.id } });
+      if (!res.added) { impStatus(''); limitHit(); return; }
       if (!p.ref && studyIsPassage(job)) p.ref = str(job.ref, 100);
       if (!p.big) p.big = studySummary(job);
       if (!p.study) p.study = cleanStudy({ id: job.id, ti: 0, ref: job.ref, mode: job.mode || 'passage' });
       closeImport();
       showDoc(p);                                         // 본문 칸·연구 보기 단추까지 다시 그린다
       touch();
-      var n = items.reduce(function (a, i) { return a + 1 + i.children.length; }, 0);
-      toast('연구를 「' + dispName(p, b) + '」 가지에 붙였습니다(항목 ' + n + '개)');
+      var msg = '연구에서 항목 ' + num(res.added) + '개를 넣었습니다(' + Object.keys(res.by).join(' · ') + ')';
+      if (res.dropped.length) {
+        var lost = res.dropped.reduce(function (a, d) { return a + d.n; }, 0);
+        msg += '. 항목 한도(' + num(MAX_ITEMS) + '개)로 ' + num(lost) + '개를 넣지 못했습니다: ' +
+          res.dropped.slice(0, 3).map(function (d) { return d.title; }).join(', ') + (res.dropped.length > 3 ? ' 외 ' + (res.dropped.length - 3) + '곳' : '');
+      }
+      toast(msg);
+      announce(msg);
     }
     async function importAi(id) {
       if (S.aiWait) { impStatus('AI가 설계도를 쓰는 중입니다. 끝난 뒤에 다시 해 주세요.'); return; }
       impStatus('AI에게 맡기는 중…');
       var r;
-      try { r = await P_(host.studyPlan(id, { plan_id: S.plan.id })); } catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+      var model = (S.impModels || []).length > 1 ? S.impModel : '';
+      try { r = await P_(host.studyPlan(id, { plan_id: S.plan.id, model: model })); } catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
       if (!S.alive || !S.plan) return;
       if (!r || !r.ok) { impStatus(r && r.error ? r.error : '맡기지 못했습니다'); return; }
       if (r.busy && r.plan_id !== S.plan.id) { impStatus('이 연구로 다른 설계도를 이미 쓰는 중입니다. 끝나면 설계도 목록에 들어갑니다.'); return; }
       S.aiWait = { jid: id, ti: r.ti, planId: r.plan_id };
       syncStudyHead();
-      impStatus('AI가 설계도를 쓰는 중입니다(보통 1~3분). 창을 닫고 다른 일을 해도 되고, 끝나면 이 설계도에 채워집니다.');
+      impStatus('AI가 설계도를 쓰는 중입니다(보통 2~6분). 창을 닫고 다른 일을 해도 되고, 끝나면 이 설계도에 채워집니다.');
       pollAi();
     }
     function pollAi() {
@@ -1475,6 +1808,11 @@
       if (S.modal && t.closest('.pl-modal-back')) {        // 연구 가져오기 창
         if (t === S.modal || t.closest('.pl-modal-x')) { closeImport(); return; }
         if ((b = t.closest('.pl-imp-mode > button'))) { setImpMode(b.dataset.mode); return; }
+        if ((b = t.closest('.pl-imp-models button'))) { setImpModel(b.dataset.model); return; }
+        if (t.closest('.pl-imp-back')) { impBack(); return; }
+        if (t.closest('.pl-imp-go')) { applyPaste(); return; }
+        if (t.closest('.pl-imp-all')) { impCheckAll(true); return; }
+        if (t.closest('.pl-imp-none')) { impCheckAll(false); return; }
         if ((b = t.closest('.pl-study'))) { pickStudy(b.dataset.id); return; }
         return;
       }
@@ -1836,6 +2174,8 @@
   window.SermonPlan = {
     mount: mount, clip: clip, targets: targets, toMarkdown: toMarkdown, basketToClip: basketToClip,
     fromStudy: fromStudy, syncStudies: syncStudies,        // AI 연구의 설계도 차례 → 설계도 저장소 (2026-11-30)
+    studySections: studySections, placeSections: placeSections, studyToItems: studyToItems,   // 통째로 붙이기(규칙, 시험용으로도 엶)
+    normPlan: normPlan, countItems: countItems,
     clipButtonLabel: '설계도에 담기'
   };
 })();

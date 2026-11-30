@@ -1339,11 +1339,23 @@
     return (chips ? '<div class="s-chips">' + chips + '</div>' : '') + '<div>' + meta + '</div>' + cats;
   }
 
+  // 설계도를 쓸 모델(Opus·Gemini 는 관리자만: 목록은 앱·서버가 정한다). 고를 것이 하나뿐이면 보이지 않는다. 설계도 화면의 가져오기 창과 같은 기억 칸.
+  const PLAN_MODEL_KEY = 'tl_plan_model';
+  function planModelHtml(j) {
+    const ms = j.plan_models || [];
+    if (ms.length < 2) return '';
+    let cur = 'sonnet';
+    try { cur = localStorage.getItem(PLAN_MODEL_KEY) || 'sonnet'; } catch (e) {}
+    return '<select class="s-planm" id="splanm" title="설계도를 쓸 AI 모델" aria-label="설계도를 쓸 AI 모델">'
+      + ms.map((m) => '<option value="' + esc(m.id) + '"' + (m.id === cur ? ' selected' : '') + '>' + esc(m.name) + '</option>').join('') + '</select>';
+  }
+
   function viewHtml(j) {
     return '<div class="sview">'
       + '<div class="s-main"><div class="s-head"><div class="s-head-l"><h1 class="s-h1" id="sview-ref">' + esc(j.ref) + '</h1>'
       + '<div class="muted s-meta" id="sview-meta">' + metaHtml(j) + '</div></div>'
-      + '<div class="s-acts no-print"><button type="button" class="btn btn-primary" id="splan" title="이 연구 내용으로 같은 AI가 서론·대지·결론을 채운 설교 설계도를 씁니다">' + ico('layout', 16) + '설교 설계도 만들기</button>'
+      + '<div class="s-acts no-print"><button type="button" class="btn btn-primary" id="splan" title="이 연구 내용을 AI가 서론·대지·결론 칸에 빠짐없이 옮겨 담은 설교 설계도를 씁니다">' + ico('layout', 16) + '설교 설계도 만들기</button>'
+      + planModelHtml(j)
       + '<button type="button" class="btn" id="scopy">전체 복사(서식 없이)</button>'
       + '<button type="button" class="btn" id="sprint">' + ico('printer', 16) + '인쇄</button>'
       + '<button type="button" class="btn btn-danger" id="sdel">' + ico('trash', 16) + '삭제</button></div></div>'
@@ -1530,7 +1542,9 @@
     if (b) b.disabled = true;
     S.planBusy = true;
     try {
-      let r = await post('/api/study/plan', { id: S.id });
+      const model = $('#splanm') ? $('#splanm').value : '';
+      if (model) { try { localStorage.setItem(PLAN_MODEL_KEY, model); } catch (e) {} }
+      let r = await post('/api/study/plan', model ? { id: S.id, model } : { id: S.id });
       if (r && !r.ok && r.need_key) {
         const k = window.prompt('AI 키가 만료됐습니다. API 키를 다시 넣어 주세요');
         if (k) r = await post('/api/study/plan', { id: S.id, ai: { key: k.trim() } });

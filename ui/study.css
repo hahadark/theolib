@@ -164,6 +164,7 @@
 #view-study .s-meta > div + div{margin-top:2px}
 #view-study .s-acts{display:flex;gap:var(--s1);flex-wrap:wrap}
 #view-study .s-acts .btn{height:28px;font-size:12.5px;padding:0 10px}
+#view-study .s-acts .s-planm{height:28px;font-size:12.5px;padding:0 28px 0 10px;max-width:100%}
 
 #view-study .sturn{display:flex;flex-direction:column;gap:var(--s3);padding-bottom:var(--s4);margin-bottom:var(--s4);border-bottom:1px solid var(--line)}
 #view-study .sturn:last-child{border-bottom:none;margin-bottom:0}

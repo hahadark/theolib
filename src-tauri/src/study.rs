@@ -629,9 +629,13 @@ pub async fn study_delete(d: serde_json::Value) -> R<StatusOut> {
 #[tauri::command]
 pub async fn study_list(near: Option<String>) -> R<serde_json::Value> {
     let h = home()?;
-    tauri::async_runtime::spawn_blocking(move || Ok(study::job::list_near(&h, near.as_deref().unwrap_or(""))))
-        .await
-        .map_err(e)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut v = study::job::list_near(&h, near.as_deref().unwrap_or(""));
+        v["plan_models"] = study::job::plan_models(&h); // 설계도를 쓸 모델(Opus·Gemini 는 관리자만)
+        Ok(v)
+    })
+    .await
+    .map_err(e)?
 }
 
 /// 연구 → 설교 설계도 차례 더하기(웹 /api/study/plan 과 같은 입력·응답).
@@ -657,7 +661,12 @@ pub async fn study_plan_saved(d: serde_json::Value) -> R<StatusOut> {
 #[tauri::command]
 pub async fn study_get(id: String) -> R<Option<serde_json::Value>> {
     let h = home()?;
-    tauri::async_runtime::spawn_blocking(move || Ok(study::job::get(&h, &id)))
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(study::job::get(&h, &id).map(|mut j| {
+            j["plan_models"] = study::job::plan_models(&h);
+            j
+        }))
+    })
         .await
         .map_err(e)?
 }

@@ -1805,3 +1805,122 @@ fn plan_turn_after_report_make_plan() {
     assert_eq!(study::job::get(&home, &id).unwrap()["turns"][2]["into"], true);
     assert_eq!(study::job::plan(&home, &serde_json::json!({"id": id, "plan_id": "bad"})).0, 400);
 }
+
+// ---- 설계도 차례: 모델 고르기·도구 한도·긴 연구 ----
+
+/// 받은 요청을 남기고, 보고서 차례에는 report 를, 설계도 차례에는 설계도 JSON 을 돌려주는 가짜 CLI.
+struct PlanCli {
+    report: String,
+    seen: Mutex<Vec<(String, String, u32, Option<String>, String)>>,
+}
+
+impl PlanCli {
+    fn new(report: &str) -> Self {
+        PlanCli { report: report.to_string(), seen: Mutex::new(Vec::new()) }
+    }
+}
+
+impl CliRunner for PlanCli {
+    fn run(&self, engine: &str, req: &CliReq, _on: &mut dyn FnMut(Step, Option<(String, serde_json::Value)>), _cancel: &AtomicBool) -> RunOut {
+        self.seen.lock().unwrap().push((engine.to_string(), req.model.clone(), req.max_turns, req.resume.clone(), req.user.clone()));
+        let md = if req.user.contains("[설교 설계도 만들기]") {
+            "```plan\n{\"title\": \"t\", \"points\": [{\"name\": \"대지\", \"items\": [\"설명\"]}]}\n```".to_string()
+        } else {
+            self.report.clone()
+        };
+        RunOut { status: "done".into(), md, engine: if engine == "agy" { "gemini".into() } else { engine.to_string() }, model: req.model.clone(), tokens: serde_json::json!({}), ..Default::default() }
+    }
+}
+
+fn run_one(home: &Home, cli: &dyn CliRunner, id: &str) {
+    assert!(study::job::run_job(home, cli, id, &mut |_| {}));
+}
+
+#[test]
+fn plan_models_guarded_without_owner() {
+    let _g = lock_env();
+    unsafe { std::env::set_var("THEOLIB_KEYSTORE", "file") };
+    let srv = FakeServer::start();
+    unsafe { std::env::set_var("THEOLIB_WEB_BASE", &srv.base) };
+    let t = tempfile::tempdir().unwrap();
+    let home = home_at(&t);
+    theolib_core::mcp::set_url(&home, &format!("{}/mcp/x", srv.base)).unwrap();
+    assert_eq!(study::job::plan_models(&home), serde_json::json!([{"id": "sonnet", "name": "Claude Sonnet"}]));
+
+    let cli = PlanCli::new("# 보고서\n- \"연구에만 있는 인용 열두 글자 이상\" ([《책》 3](#/read/abc/3))");
+    let (code, body) = study::job::start(&home, &serde_json::json!({"ref":"요 15:1-8","engine":"claude","model":"sonnet"}));
+    assert_eq!(code, 200, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    run_one(&home, &cli, &id);
+    for m in ["opus", "gemini", "haiku"] {
+        let (code, body) = study::job::plan(&home, &serde_json::json!({"id": id, "model": m}));
+        assert_eq!(code, 403, "{m}: {body}");
+    }
+    let (code, body) = study::job::plan(&home, &serde_json::json!({"id": id, "model": "sonnet"}));
+    assert_eq!(code, 200, "{body}");
+    run_one(&home, &cli, &id);
+    {
+        let seen = cli.seen.lock().unwrap();
+        let (engine, model, turns, _, user) = seen.last().unwrap();
+        assert_eq!((engine.as_str(), model.as_str(), *turns), ("claude", "sonnet", 40));
+        assert!(user.contains("옮겨 담는다") && user.contains("20번 이내"));
+    }
+    let rec = study::job::get(&home, &id).unwrap();
+    let turn = &rec["turns"][1];
+    assert_eq!(turn["status"], "done", "{turn}");
+    // AI 가 빠뜨린 인용·출처는 규칙으로 더한다
+    assert!(turn["plan"]["branches"].to_string().contains("연구에만 있는 인용"), "{turn}");
+}
+
+#[test]
+fn plan_models_owner_opus_and_gemini_and_long_research() {
+    let _g = lock_env();
+    let t = tempfile::tempdir().unwrap();
+    let agy = t.path().join("agy.exe");
+    std::fs::write(&agy, b"x").unwrap();
+    unsafe {
+        std::env::set_var("THEOLIB_KEYSTORE", "file");
+        std::env::set_var("THEOLIB_AGY", &agy);
+    }
+    let srv = FakeServer::start();
+    unsafe { std::env::set_var("THEOLIB_WEB_BASE", &srv.base) };
+    let home = home_at(&t);
+    set_cookie(&home, "th_sess=o");
+    queue_me(&srv, "special", true);
+    theolib_core::mcp::set_url(&home, &format!("{}/mcp/x", srv.base)).unwrap();
+    let ids: Vec<String> = study::job::plan_models(&home).as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids, ["sonnet", "opus", "gemini"]);
+
+    let report = format!("# 보고서\n\n## 하나\n{}\n\n## 둘\n{}\n끝말 표시", "가나다라 ".repeat(18000), "마바사아 ".repeat(18000));
+    let cli = PlanCli::new(&report);
+    let (code, body) = study::job::start(&home, &serde_json::json!({"ref":"요 15:1-8","engine":"codex"}));
+    assert_eq!(code, 200, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    run_one(&home, &cli, &id);
+
+    // 챗GPT 로 한 연구라도 Opus 를 고르면 클로드 Opus 로, 15만 자가 넘으면 묶음으로 나눠
+    assert_eq!(study::job::plan(&home, &serde_json::json!({"id": id, "model": "opus"})).0, 200);
+    run_one(&home, &cli, &id);
+    {
+        let seen = cli.seen.lock().unwrap();
+        let calls = &seen[1..];
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|c| c.0 == "claude" && c.1 == "opus" && c.2 == 40 && c.3.is_none()));
+        assert!(calls[0].4.contains("1/2묶음") && calls[1].4.contains("[지금까지 만든 설계도]") && calls[1].4.contains("끝말 표시"));
+    }
+    assert_eq!(study::job::get(&home, &id).unwrap()["turns"][1]["status"], "done");
+
+    // Gemini: 안티그래비티로, 도구 없이
+    assert_eq!(study::job::plan(&home, &serde_json::json!({"id": id, "model": "gemini"})).0, 200);
+    run_one(&home, &cli, &id);
+    {
+        let seen = cli.seen.lock().unwrap();
+        let last = seen.last().unwrap();
+        assert_eq!((last.0.as_str(), last.1.as_str()), ("agy", "gemini-4-neon-high"));
+        assert!(last.4.contains("도구는 쓰지 않는다"));
+    }
+    let rec = study::job::get(&home, &id).unwrap();
+    assert_eq!(rec["turns"][2]["status"], "done");
+    assert_eq!(rec["turns"][2]["engine"], "gemini");
+    unsafe { std::env::remove_var("THEOLIB_AGY") };
+}

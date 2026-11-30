@@ -60,6 +60,11 @@ impl CliRunner for LocalCli {
         on: &mut dyn FnMut(Step, Option<(String, serde_json::Value)>),
         cancel: &AtomicBool,
     ) -> RunOut {
+        // 안티그래비티(Gemini)는 `--version` 확인 없이 자리를 찾아 바로 돌린다(설교 설계도 차례).
+        if engine == "agy" {
+            let mut on2 = |step: studycli::Step, tool: Option<(String, serde_json::Value)>| on(to_cli_step(&step), tool);
+            return from_cli_out(studycli::run_agy(&to_cli_req(req), &mut on2, cancel));
+        }
         let info = studycli::detect(engine);
         if !info.found {
             return RunOut {

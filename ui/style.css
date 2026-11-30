@@ -173,6 +173,9 @@ select{
 input:focus,select:focus,textarea:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-soft)}
 input::placeholder,textarea::placeholder{color:var(--mut)}
 input[type=checkbox],input[type=radio]{height:14px;width:14px;padding:0;accent-color:var(--acc);vertical-align:-2px}
+/* 설계도 '연구 가져오기'의 단락 고르기: plan.css(웹과 같은 파일)가 입력칸 모양을 지워 체크 표시와 고르기 화살표가 안 보인다 → 되살린다. */
+.pl-root .pl-imp-sec input[type=checkbox]{appearance:auto;-webkit-appearance:auto}
+.pl-root .pl-imp-sec > select{appearance:auto;-webkit-appearance:auto;padding-right:2px}
 input[type=color]{padding:2px;width:44px}
 input[type=number]{font-variant-numeric:tabular-nums}
 /* 잠근 칸(readonly): [편집]을 누르기 전에는 고칠 수 없음을 바탕색으로 알린다. */

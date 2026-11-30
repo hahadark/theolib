@@ -207,8 +207,61 @@ fn has_done_report(j: &Value) -> bool {
     }).unwrap_or(false)
 }
 
+/// 설계도 차례에서 고를 수 있는 모델 이름.
+fn plan_model_name(id: &str) -> Option<&'static str> {
+    match id {
+        "sonnet" => Some("Claude Sonnet"),
+        "opus" => Some("Claude Opus"),
+        "gemini" => Some("Gemini (안티그래비티)"),
+        _ => None,
+    }
+}
+
+/// 구독 CLI 로 한 연구인가(설계도 모델을 고를 수 있는 연구. API 키 연구는 그 키의 AI 로 쓴다).
+fn is_cli(engine: &str) -> bool {
+    matches!(engine, "claude" | "codex")
+}
+
+/// 이 PC에서 설계도를 쓸 때 고를 수 있는 모델 [{id, name}] (웹 서재 plan_models 와 같음: Sonnet 기본, Opus·Gemini 는 관리자만).
+pub fn plan_models(home: &Home) -> Value {
+    let scope = study::access::scope(home);
+    let mut ids: Vec<&str> = Vec::new();
+    if !study::access::rejects_local(&scope) {
+        ids.push("sonnet");
+        if scope == study::access::Scope::Owner {
+            ids.push("opus");
+            if crate::studycli::agy_path().is_some() {
+                ids.push("gemini");
+            }
+        }
+    }
+    Value::Array(ids.into_iter().map(|id| json!({"id": id, "name": plan_model_name(id)})).collect())
+}
+
+/// 설계도 차례의 모델 확인. Ok(None) 이면 연구와 같은 AI.
+fn plan_model(home: &Home, d: &Value, j: &Value) -> Result<Option<String>, (u16, Value)> {
+    let m = d.get("model").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+    if m.is_empty() || !is_cli(j.get("engine").and_then(|v| v.as_str()).unwrap_or("")) {
+        return Ok(None);
+    }
+    let deny = |msg: String| Err((403, json!({"ok": false, "error": msg})));
+    let Some(name) = plan_model_name(&m) else {
+        return deny("고를 수 없는 모델입니다".into());
+    };
+    if m != "sonnet" {
+        if study::access::scope(home) != study::access::Scope::Owner {
+            return deny(format!("{name} 모델은 관리자 계정에서만 고를 수 있습니다"));
+        }
+        if m == "gemini" && crate::studycli::agy_path().is_none() {
+            return deny("이 PC에서 안티그래비티(Gemini)를 쓸 수 없습니다".into());
+        }
+    }
+    Ok(Some(m))
+}
+
 /// 설계도 차례를 더한다(이미 쓰는 중이면 그것을 알려 준다). target 이 있으면 그 빈 설계도에 채울 차례.
-fn add_plan_turn(home: &Home, id: &str, target: &str) -> Option<Value> {
+/// model 은 고른 모델(없으면 연구와 같은 AI).
+fn add_plan_turn(home: &Home, id: &str, target: &str, model: Option<&str>) -> Option<Value> {
     let mut j = read_job(home, id)?;
     let turns = j.get_mut("turns").and_then(|t| t.as_array_mut())?;
     for (i, t) in turns.iter().enumerate() {
@@ -220,13 +273,13 @@ fn add_plan_turn(home: &Home, id: &str, target: &str) -> Option<Value> {
     let taken: Vec<String> = turns.iter().filter_map(|t| t.get("plan_id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
     let pid = if target.is_empty() { study::plan::new_id(&taken) } else { target.to_string() };
     turns.push(json!({"q": study::plan::PLAN_Q, "kind": "plan", "plan_id": pid, "into": !target.is_empty(), "status": "queued", "created": study::time::now(),
-                      "started": null, "finished": null, "seconds": 0, "steps": [], "md": "", "error": null, "engine": null, "model": null, "cost": null, "tokens": {}, "turns_used": null, "stop": false}));
+                      "started": null, "finished": null, "seconds": 0, "steps": [], "md": "", "error": null, "engine": null, "model": model, "cost": null, "tokens": {}, "turns_used": null, "stop": false}));
     let ti = turns.len() - 1;
     write_job(home, id, &j).ok()?;
     Some(json!({"ti": ti, "plan_id": pid, "busy": false}))
 }
 
-/// {id, plan_id?(채울 빈 설계도)} → 이 연구로 설교 설계도를 쓰는 차례를 더한다. 응답 {ok, ti, plan_id, busy}
+/// {id, plan_id?(채울 빈 설계도), model?(sonnet|opus|gemini)} → 이 연구로 설교 설계도를 쓰는 차례를 더한다. 응답 {ok, ti, plan_id, busy}
 pub fn plan(home: &Home, d: &Value) -> (u16, Value) {
     if let Err(denied) = local_ai_denied(home) {
         return denied;
@@ -242,7 +295,11 @@ pub fn plan(home: &Home, d: &Value) -> (u16, Value) {
     if !target.is_empty() && !study::plan::valid_id(target) {
         return (400, json!({"ok": false, "error": "설계도 아이디가 맞지 않습니다"}));
     }
-    match add_plan_turn(home, id, target) {
+    let model = match plan_model(home, d, &j) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    match add_plan_turn(home, id, target, model.as_deref()) {
         Some(mut r) => {
             r["ok"] = json!(true);
             (200, r)
@@ -678,11 +735,25 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     let purpose = j.get("purpose").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let depth = j.get("depth").and_then(|v| v.as_str()).unwrap_or("normal").to_string();
     let notes = j.get("notes").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let engine = j.get("engine").and_then(|v| v.as_str()).unwrap_or("deepseek").to_string();
-    let model = j.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut engine = j.get("engine").and_then(|v| v.as_str()).unwrap_or("deepseek").to_string();
+    let mut model = j.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let q = turn.get("q").and_then(|v| v.as_str()).map(|s| s.to_string());
-    // 설교 설계도 차례(연구를 옮겨 적는 일): 도구는 몇 번만, 논문 참고 지시는 넣지 않는다.
+    // 설교 설계도 차례(연구를 옮겨 담는 일): 자료 확인용 도구를 넉넉히, 논문 참고 지시는 넣지 않는다.
     let plan_turn = study::plan::is_plan(&turn);
+    // 설계도 차례에서 고른 모델(구독 CLI 연구만).
+    if plan_turn && is_cli(&engine) {
+        match turn.get("model").and_then(|v| v.as_str()) {
+            Some(m @ ("sonnet" | "opus")) => {
+                engine = "claude".into();
+                model = m.into();
+            }
+            Some("gemini") => {
+                engine = "agy".into();
+                model = crate::studycli::GEMINI_MODEL.into();
+            }
+            _ => {}
+        }
+    }
     // 첫 turn 이 claude 였고 그 session_id 가 있으면 이어 묻기는 --resume 로 이어간다.
     let first_engine = turns.first().and_then(|t| t.get("engine").and_then(|v| v.as_str())).unwrap_or("").to_string();
     let prev_session_id = j.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -724,9 +795,7 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
         Ok(mut p) => {
             if plan_turn {
                 // 지시문(system)은 서재 것을 그대로 쓰고, 묻는 글만 설계도 지시로 바꾼다(웹 study_plan.build 와 같음).
-                p.user = study::plan::build(&j, ti, resume.is_some());
-                p.max_steps = 8;
-                p.local_limit = 3;
+                p.max_steps = study::plan::PLAN_TURNS;
             }
             p
         }
@@ -739,7 +808,12 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
 
     // 시작 info
     if plan_turn {
-        rec.info("info", &format!("{} {}로 설교 설계도를 씁니다", study::engine_name(&engine), model));
+        let who = match engine.as_str() {
+            "agy" => format!("Gemini(안티그래비티 구독, {model})"),
+            "claude" => format!("클로드 {}", if model == "opus" { "Opus" } else { "Sonnet" }),
+            _ => format!("{} {}", study::engine_name(&engine), model),
+        };
+        rec.info("info", &format!("{who}로 설교 설계도를 씁니다"));
     } else if matches!(engine.as_str(), "deepseek" | "gemini" | "openai" | "anthropic" | "custom") {
         rec.info("info", &format!("{} {}로 연구를 시작합니다", study::engine_name(&engine), model));
     } else if engine == "claude" {
@@ -752,28 +826,20 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     // 이 turn 의 멈춤 신호를 전역 레지스트리에 등록한다(id·turn 으로 구분).
     let cancel = register_cancel(id, ti);
     // 멈춤으로 끝났다면 finish_turn 후 등록을 해제한다.
-    let result = if plan_turn && !matches!(engine.as_str(), "claude" | "codex") {
-        run_api_plan(home, &engine, &model, &prompts, &mut rec)
+    let result = if plan_turn {
+        let run = PlanRun { home, cli, engine: &engine, model: &model, prompts: &prompts, mcp_url: &mcp_url, cancel: &cancel };
+        run.all(&j, ti, resume.as_deref(), &mut rec)
     } else {
-        run_engine(home, cli, &engine, &model, &prompts, &mcp_url, resume.as_deref(), &mut rec, &cancel)
-    };
-
-    // 설정에 fallback 이 있고 결과가 한도(limit)면 그 엔진으로 이어서 한다.
-    let fallback = study::settings::load(home).fallback;
-    let result = if result.status == "limit" && !fallback.is_empty() && fallback != engine {
-        let next_model = study::settings::load(home).model_for(&fallback, "");
-        rec.info("info", &format!("{} 사용 한도에 걸려 {}(으)로 이어서 합니다", study::engine_name(&engine), study::engine_name(&fallback)));
-        let mut p2 = prompts.clone();
-        if plan_turn {
-            p2.user = study::plan::build(&j, ti, false);      // 다른 AI 는 앞 대화가 없으니 연구를 다시 넣는다
-        }
-        if plan_turn && !matches!(fallback.as_str(), "claude" | "codex") {
-            run_api_plan(home, &fallback, &next_model, &p2, &mut rec)
+        let result = run_engine(home, cli, &engine, &model, &prompts, &mcp_url, resume.as_deref(), &mut rec, &cancel);
+        // 설정에 fallback 이 있고 결과가 한도(limit)면 그 엔진으로 이어서 한다.
+        let fallback = study::settings::load(home).fallback;
+        if result.status == "limit" && !fallback.is_empty() && fallback != engine {
+            let next_model = study::settings::load(home).model_for(&fallback, "");
+            rec.info("info", &format!("{} 사용 한도에 걸려 {}(으)로 이어서 합니다", study::engine_name(&engine), study::engine_name(&fallback)));
+            run_engine(home, cli, &fallback, &next_model, &prompts, &mcp_url, None, &mut rec, &cancel)
         } else {
-            run_engine(home, cli, &fallback, &next_model, &p2, &mcp_url, None, &mut rec, &cancel)
+            result
         }
-    } else {
-        result
     };
 
     let result = if result.status == "stopped" {
@@ -817,7 +883,87 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     finish_turn(home, id, ti, &mut rec, result, started_at)
 }
 
-/// API 엔진의 설계도 차례: 앞 연구를 옮겨 적는 일이라 도구 없이 한 번 묻는다(웹 run_byok 과 같음).
+/// 설계도 차례를 돌리는 데 쓰는 것들.
+struct PlanRun<'a> {
+    home: &'a Home,
+    cli: &'a dyn CliRunner,
+    engine: &'a str,
+    model: &'a str,
+    prompts: &'a study::prompt::Prompts,
+    mcp_url: &'a str,
+    cancel: &'a AtomicBool,
+}
+
+impl PlanRun<'_> {
+    /// 연구가 아주 길면 자르지 않고 묶음마다 차례로 넘겨, 앞 묶음까지 만든 설계도에 더해 가게 한다.
+    /// 클로드 대화를 이어 갈 때는 앞 연구가 대화에 있으니 한 번만 묻는다.
+    fn all(&self, j: &Value, ti: usize, resume: Option<&str>, rec: &mut Recorder) -> RunOut {
+        let parts = study::plan::context_parts(j, ti, study::plan::LONG);
+        if resume.is_some() || parts.len() < 2 {
+            return self.once(&|resumed, tools| study::plan::build(j, ti, resumed, tools), resume, rec);
+        }
+        let n = parts.len();
+        let mut cur: Option<serde_json::Map<String, Value>> = None;
+        let mut last = RunOut::default();
+        for (k, part) in parts.iter().enumerate() {
+            rec.info("info", &format!("연구 글이 길어 {n}묶음으로 나눠 보냅니다 ({}/{n})", k + 1));
+            last = self.once(&|_, tools| study::plan::build_part(j, k, n, part, cur.as_ref(), tools), None, rec);
+            if last.status != "done" {
+                return last;
+            }
+            match study::plan::extract(&last.md).filter(|r| r.get("points").and_then(|p| p.as_array()).is_some_and(|a| !a.is_empty())) {
+                Some(raw) => cur = Some(raw),
+                None => rec.info("error", &format!("{}/{n}묶음의 설계도 형식을 읽지 못해 앞 묶음까지의 설계도로 이어 갑니다", k + 1)),
+            }
+        }
+        if let Some(raw) = cur {
+            last.md = format!("```plan\n{}\n```", Value::Object(raw));
+        }
+        last.session_id = None; // 묶음 대화에는 연구 전체가 없으니 이어 묻기에 쓰지 않는다
+        last
+    }
+
+    /// 한 번 묻기. 한도에 걸리면 설정의 fallback 으로(고른 Gemini 는 다른 AI 로 넘기지 않는다).
+    /// user(resumed, tools) 는 지시문.
+    fn once(&self, user: &dyn Fn(bool, bool) -> String, resume: Option<&str>, rec: &mut Recorder) -> RunOut {
+        let result = self.ask(self.engine, self.model, user(resume.is_some(), is_cli(self.engine)), resume, rec);
+        let fallback = study::settings::load(self.home).fallback;
+        if result.status != "limit" || fallback.is_empty() || fallback == self.engine {
+            return result;
+        }
+        let next_model = study::settings::load(self.home).model_for(&fallback, "");
+        rec.info("info", &format!("{} 사용 한도에 걸려 {}(으)로 이어서 합니다", study::engine_name(self.engine), study::engine_name(&fallback)));
+        // 다른 AI 는 앞 대화가 없으니 연구를 다시 넣는다
+        self.ask(&fallback, &next_model, user(false, is_cli(&fallback)), None, rec)
+    }
+
+    fn ask(&self, engine: &str, model: &str, user: String, resume: Option<&str>, rec: &mut Recorder) -> RunOut {
+        let mut p = self.prompts.clone();
+        p.user = user;
+        match engine {
+            "claude" | "codex" => run_engine(self.home, self.cli, engine, model, &p, self.mcp_url, resume, rec, self.cancel),
+            "agy" => run_gemini(self.home, self.cli, model, p.user, rec, self.cancel),
+            _ => run_api_plan(self.home, engine, model, &p, rec),
+        }
+    }
+}
+
+/// Gemini(안티그래비티 구독) 설계도 차례: 도구 없이 앞 연구 전체를 넘긴다.
+fn run_gemini(home: &Home, cli: &dyn CliRunner, model: &str, user: String, rec: &mut Recorder, cancel: &AtomicBool) -> RunOut {
+    let req = CliReq {
+        system: String::new(),
+        user: format!("너는 설교 준비 조수다. 파일·명령·브라우저·검색 도구를 쓰지 말고, 아래 글만 읽고 답만 쓴다.\n\n{user}"),
+        model: model.to_string(),
+        mcp_url: String::new(),
+        max_turns: 1,
+        work_dir: study::study_dir(home).join("agy_work"), // 빈 작업 폴더(도구가 다른 파일을 건드리지 않게)
+        resume: None,
+    };
+    let mut on = |step: Step, _: Option<(String, Value)>| rec.info(&step.kind, &step.text);
+    cli.run("agy", &req, &mut on, cancel)
+}
+
+/// API 엔진의 설계도 차례: 앞 연구를 옮겨 담는 일이라 도구 없이 한 번 묻는다(웹 run_byok 과 같음).
 fn run_api_plan(home: &Home, engine_id: &str, model: &str, prompts: &study::prompt::Prompts, rec: &mut Recorder) -> RunOut {
     let mut engine = study::llm::engine_by_id(engine_id).unwrap_or_else(|| study::llm::custom_engine(""));
     if engine_id == "custom" && engine.url.is_empty() {
@@ -830,10 +976,10 @@ fn run_api_plan(home: &Home, engine_id: &str, model: &str, prompts: &study::prom
         rec.info("error", &err);
         return fail(err);
     };
-    let user = prompts.user.replace("꼭 필요할 때만 도구로 더 찾아 읽는다(3번 이내).", "도구는 쓰지 않는다.");
-    let msgs = vec![json!({"role": "system", "content": prompts.system}), json!({"role": "user", "content": user})];
+    let msgs = vec![json!({"role": "system", "content": prompts.system}), json!({"role": "user", "content": prompts.user})];
     rec.info("write", "설계도 쓰는 중…");
-    let out = match study::llm::chat_raw(&url, &key, model, &msgs, None, 300) {
+    // 연구를 빠짐없이 옮겨 담는 긴 답이라 넉넉히 기다린다.
+    let out = match study::llm::chat_raw(&url, &key, model, &msgs, None, 600) {
         Ok(o) => o,
         Err(e) => {
             rec.info("error", &e);
@@ -895,7 +1041,7 @@ fn finish_turn_x(home: &Home, id: &str, ti: usize, rec: &mut Recorder, result: R
     let _ = write_job(home, id, &j2);
     // 시작할 때 '설계도도 만들기'를 골랐으면 보고서가 끝난 뒤 이어서 설계도 차례를 넣는다.
     if ti == 0 && result.status == "done" && j2.get("make_plan").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let _ = add_plan_turn(home, id, "");
+        let _ = add_plan_turn(home, id, "", None);
     }
 
     rec.status(&result.status);
