@@ -584,7 +584,8 @@ fn job_start_validation() {
     let rec = study::job::get(&home, id).unwrap();
     assert_eq!(rec["purpose"], "금요기도회 설교");
     assert_eq!(rec["depth"], "normal");
-    assert_eq!(rec["engine"], "deepseek");
+    assert_eq!(rec["engine"], "claude");
+    assert_eq!(rec["model"], "sonnet");
 }
 
 #[test]
@@ -884,9 +885,9 @@ fn appprompt_success_uses_server_values() {
     assert_eq!(p.max_steps, 55);
 }
 
-// (e) CLI 엔진이 limit 을 돌려주고 settings.fallback 이 있으면 그 엔진으로 넘어가는지.
+// (e) 클로드가 한도에 걸리면 settings.fallback 에 유료 API 가 있어도 알리고 멈추는지.
 #[test]
-fn cli_limit_falls_back_to_configured_engine() {
+fn claude_limit_stops_without_paid_fallback() {
     let _g = lock_env();
     unsafe {
         std::env::set_var("THEOLIB_KEYSTORE", "file");
@@ -902,8 +903,6 @@ fn cli_limit_falls_back_to_configured_engine() {
     theolib_core::study::settings::save(&home, &serde_json::json!({"fallback":"deepseek"})).unwrap();
 
     srv.queue("/mcp/x", json_resp(200, r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"find_by_passage","description":"d","inputSchema":{"type":"object","properties":{"passage":{"type":"string"}}}}]}}"#));
-    ai.queue("/chat/completions", json_resp(200, r#"{"choices":[{"message":{"role":"assistant","content":"완성"}}],"usage":{}}"#));
-
     let cli = FakeCli::new(HashMap::from([("claude".to_string(), "limit".to_string())]));
 
     let (code, body) = study::job::start(&home, &serde_json::json!({"ref":"막 2:18","engine":"claude","model":"sonnet"}));
@@ -920,11 +919,12 @@ fn cli_limit_falls_back_to_configured_engine() {
     });
     assert!(ran);
 
-    assert!(infos.iter().any(|i| i.contains("한도") && i.contains("딥시크")), "{infos:?}");
-
     let rec = study::job::get(&home, &id).unwrap();
-    assert_eq!(rec["status"], "done");
-    assert_eq!(rec["turns"][0]["engine"], "deepseek");
+    assert_eq!(rec["status"], "limit");
+    assert_eq!(rec["turns"][0]["engine"], "claude");
+    let err = rec["turns"][0]["error"].as_str().unwrap();
+    assert!(err.contains("한도") && err.contains("멈췄습니다"), "{err}");
+    assert!(!infos.iter().any(|i| i.contains("이어서")), "{infos:?}");
 
     let seen = cli.seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
@@ -1923,4 +1923,70 @@ fn plan_models_owner_opus_and_gemini_and_long_research() {
     assert_eq!(rec["turns"][2]["status"], "done");
     assert_eq!(rec["turns"][2]["engine"], "gemini");
     unsafe { std::env::remove_var("THEOLIB_AGY") };
+}
+
+// 기본 AI 는 클로드 Sonnet. 0.5.10 전에 저장한 챗GPT 구독 설정만 한 번 옮기고, 그 뒤에 직접 고르면 둔다.
+#[test]
+fn default_ai_is_claude_sonnet_and_old_codex_settings_move() {
+    let t = tempfile::tempdir().unwrap();
+    let home = home_at(&t);
+    let st = study::settings::load(&home);
+    assert_eq!(st.engine, "claude");
+    assert_eq!(st.model_for("claude", "sonnet"), "sonnet");
+
+    let path = study::settings::settings_path(&home);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"engine":"codex","fallback":"codex","models":{"claude":"opus","codex":"gpt-6-luna"},"extra":1}"#).unwrap();
+    let st = study::settings::load(&home);
+    assert_eq!((st.engine.as_str(), st.fallback.as_str()), ("claude", ""));
+    assert_eq!(st.model_for("claude", ""), "sonnet");
+
+    let st = study::settings::save(&home, &serde_json::json!({"engine":"codex"})).unwrap();
+    assert_eq!(st.engine, "codex");
+    assert_eq!(study::settings::load(&home).engine, "codex");
+
+    // 직접 고른 다른 AI 는 옮기지 않는다
+    std::fs::write(&path, r#"{"engine":"gemini","models":{"claude":"opus"}}"#).unwrap();
+    let st = study::settings::load(&home);
+    assert_eq!(st.engine, "gemini");
+    assert_eq!(st.model_for("claude", "sonnet"), "opus");
+}
+
+// 저절로 넘어가는 곳은 클로드 구독뿐. 클로드가 한도면 언제나 멈춘다.
+#[test]
+fn limit_fallback_never_goes_to_paid_or_chatgpt() {
+    let with = |f: &str| study::settings::Settings::from_value(&serde_json::json!({"fallback": f}));
+    for f in ["", "claude", "codex", "deepseek", "gemini", "openai", "anthropic", "custom", "server"] {
+        assert_eq!(with(f).limit_fallback("claude"), None, "{f}");
+    }
+    for f in ["", "codex", "deepseek", "gemini", "openai", "anthropic", "custom", "server"] {
+        assert_eq!(with(f).limit_fallback("deepseek"), None, "{f}");
+    }
+    assert_eq!(with("claude").limit_fallback("deepseek"), Some("claude"));
+}
+
+// 0.5.10 전에 챗GPT 구독으로 만든 연구의 남은 차례는 Sonnet 이, 새로 직접 고른 챗GPT 연구는 챗GPT 가 한다.
+#[test]
+fn old_codex_job_runs_on_claude_sonnet() {
+    let _g = lock_env();
+    let srv = FakeServer::start();
+    let t = tempfile::tempdir().unwrap();
+    let home = home_at(&t);
+    theolib_core::mcp::set_url(&home, &format!("{}/mcp/x", srv.base)).unwrap();
+
+    for (old, want) in [(true, "claude"), (false, "codex")] {
+        let (code, body) = study::job::start(&home, &serde_json::json!({"ref":"막 2:18","engine":"codex","model":"gpt-6-luna"}));
+        assert_eq!(code, 200);
+        let id = body["id"].as_str().unwrap().to_string();
+        if old {
+            let p = study::job_path(&home, &id);
+            let mut j: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+            j.as_object_mut().unwrap().remove("ai_rev");
+            std::fs::write(&p, serde_json::to_vec(&j).unwrap()).unwrap();
+        }
+        let cli = FakeCli::new(HashMap::new());
+        assert!(study::job::run_next(&home, &cli, &mut |_| {}));
+        let seen = cli.seen.lock().unwrap();
+        assert_eq!(seen[0].0, want);
+    }
 }

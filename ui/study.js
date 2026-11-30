@@ -63,7 +63,7 @@
   // 웹판과 같은 상수
   const SPUR = ['금요기도회 설교', '주일 설교', '새벽기도 설교', '수요예배 설교', '성경공부(소그룹)', '강해 연구', '개인 묵상'];
   const SDEP = [['quick', '빠르게', '약 3~6분'], ['normal', '보통', '약 6~12분'], ['deep', '깊게', '약 12~25분']];
-  const SSTAT = { queued: ['대기 중', 'queued'], running: ['연구 중', 'running'], done: ['완료', 'done'], error: ['오류', 'error'], stopped: ['멈춤', 'stopped'] };
+  const SSTAT = { queued: ['대기 중', 'queued'], running: ['연구 중', 'running'], done: ['완료', 'done'], error: ['오류', 'error'], stopped: ['멈춤', 'stopped'], limit: ['한도', 'error'] };
   const ENGINE_LABEL = { codex: '챗GPT', claude: '클로드', gemini: '제미나이', openai: '챗GPT', anthropic: '클로드', deepseek: '딥시크', server: '서재 서버', custom: '직접 넣기' };
   const SERVER_MODELS = [['sonnet', '클로드 Sonnet (기본)'], ['opus', '클로드 Opus (더 깊게, 사용량 많음)']];
   const LAST_KEY = 'theolib.study.last';
@@ -1315,7 +1315,7 @@
         + ' · 자료 찾기·읽기 ' + tools + '번'
         + (t.cost ? ' · 정가 환산 $' + (+t.cost).toFixed(2) + ' (구독 사용량, 실제 청구 아님)' : '') + '</div>';
     } else {
-      h += '<div class="callout ' + (t.status === 'error' ? 'err' : '') + '"><span class="chip chip-sm">' + esc(st[0]) + '</span> ' + esc(t.error || '') + '</div>';
+      h += '<div class="callout ' + (t.status === 'error' || t.status === 'limit' ? 'err' : '') + '"><span class="chip chip-sm">' + esc(st[0]) + '</span> ' + esc(t.error || '') + '</div>';
       if (i === 0) h += '<div class="srow-btns"><button type="button" class="btn" data-retry>다시 시도</button></div>';
       else if (pt) h += '<div class="srow-btns"><button type="button" class="btn" data-replan>설계도 다시 만들기</button></div>';
     }
@@ -1626,6 +1626,8 @@
     }));
     box.querySelectorAll('[data-retry]').forEach((b) => (b.onclick = async () => {
       const j = S.j;
+      // 0.5.10 전에 챗GPT 구독으로 만든 이 PC의 연구(ai_rev 없음)는 클로드 Sonnet 으로 다시 한다(job.rs 와 같게).
+      const old = j.engine === 'codex' && !j.ai_rev && String(S.id || '').startsWith('app-');
       try {
         // 논문 연구는 서재 서버에서만(관리자), 고른 모델 그대로. 논문 참고는 켠 범위 그대로 다시 보낸다.
         const r = await post('/api/study/start', j.mode === 'papers' ? {
@@ -1633,7 +1635,7 @@
           model: j.claude_model === 'opus' ? 'opus' : 'sonnet', make_plan: !!j.make_plan,
         } : {
           ref: j.ref, mode: j.mode === 'topic' ? 'topic' : undefined, purpose: j.purpose, depth: j.depth, notes: j.notes, cats: j.cats,
-          sermon_options: j.sermon_options, engine: (j.engine || S.eng), model: j.model || S.model,
+          sermon_options: j.sermon_options, engine: old ? 'claude' : (j.engine || S.eng), model: old ? 'sonnet' : (j.model || S.model),
           my_sermons: (j.my_sermons && j.my_sermons.length) ? await myPack(j.ref) : [],
           paper_ref: j.paper_ref ? Object.assign({}, j.paper_ref, { on: true }) : null, make_plan: !!j.make_plan,
         });

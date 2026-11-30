@@ -16,7 +16,7 @@
   const TABS = ['account', 'ai', 'data', 'format', 'about'];
   const LAST_KEY = 'settingsTab';
   const SCOPE_LABEL = { owner: '관리자', special: '특별 계정', member: '회원', guest: '게스트', localmcp: '이 PC 연결', none: '로그인 안 함' };
-  const LOCAL_IDS = ['deepseek', 'claude', 'codex'];
+  const LOCAL_IDS = ['claude', 'deepseek', 'codex'];
 
   const S = {
     tab: 'account',
@@ -552,8 +552,9 @@
           + '</select></label>'
           + '<label class="field"><span>한도에 걸리면 이어서 쓸 AI</span><select id="set-fb">'
           + '<option value="">넘기지 않음</option>'
-          + S.engines.filter((e) => e.allowed !== false).map((e) => '<option value="' + esc(e.id) + '"' + (e.id === S.fallbackEng ? ' selected' : '') + '>' + esc(e.name) + '</option>').join('')
-          + '</select></label></div></section>');
+          // 저절로 넘어가는 곳은 클로드 구독뿐이다(유료 API·챗GPT 구독으로는 넘어가지 않는다).
+          + S.engines.filter((e) => e.id === 'claude' && e.allowed !== false).map((e) => '<option value="' + esc(e.id) + '"' + (e.id === S.fallbackEng ? ' selected' : '') + '>' + esc(e.name) + '</option>').join('')
+          + '</select></label></div><p class="set-note">클로드 구독이 한도에 걸리면 알리고 멈춥니다. 유료 API·챗GPT 구독으로 저절로 넘어가지 않습니다.</p></section>');
       }
       out.push(advancedMcp());
     } else if (sid === 'special') {

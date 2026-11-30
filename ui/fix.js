@@ -7,7 +7,9 @@
 (function () {
   'use strict';
 
-  const KEY = 'theolib.fix.ai';
+  // 고른 AI 를 기억하는 칸. 0.5.10 전 칸(OLD_KEY)에 챗GPT 구독이 남아 있으면 이어받지 않는다.
+  const KEY = 'theolib.fix.ai2';
+  const OLD_KEY = 'theolib.fix.ai';
   // 보정에 쓰는 모델(엔진 id → [모델, 표시 이름]). 맨 앞이 그 엔진의 기본.
   const MODELS = {
     // 견본 시험(2026-11-24)에서 규칙을 지키고 쓸 만했던 것만 둔다. '@' 뒤는 추론 강도(클로드는 비워 두면 기본 생각 모드).
@@ -16,8 +18,8 @@
     deepseek: [['deepseek-flash', 'Flash (줄바꿈만, 가장 빠름)']],
   };
   // 기본으로 고르는 차례(쓸 수 있는 것 가운데 앞선 것)와 추천 표시를 다는 모델.
-  const PREFER = ['codex', 'claude', 'deepseek'];
-  const RECOMMEND = 'codex|gpt-6-sol@low';
+  const PREFER = ['claude', 'deepseek', 'codex'];
+  const RECOMMEND = 'claude|sonnet@';
   // 1초에 처리하는 글자 수(견본 시험에서 잰 값, 예상 시간 안내용).
   const SPEED = { codex: 420, claude: 80, deepseek: 1100 };
   const FLAG = { num: '숫자가 달라짐', big: '많이 바뀜', script: '원어 글자가 새로 들어감', md: '기호가 들어감', part: '일부는 원문 그대로' };
@@ -56,7 +58,12 @@
   }
 
   function saved() {
-    try { return JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { return {}; }
+    try {
+      const v = localStorage.getItem(KEY);
+      if (v) return JSON.parse(v) || {};
+      const old = JSON.parse(localStorage.getItem(OLD_KEY) || '{}') || {};
+      return old.engine === 'codex' ? {} : old;
+    } catch (e) { return {}; }
   }
 
   function flagsText(f) {
@@ -173,7 +180,7 @@
     if (!S.engines.length) {
       sel.innerHTML = '<option value="">쓸 수 있는 AI가 없습니다</option>';
       sel.disabled = true; $('.fx-go', S.el).disabled = true;
-      say('이 PC에 보정에 쓸 AI가 없습니다. 챗GPT(Codex)나 클로드 Code 명령줄 도구를 설치해 로그인하거나, 설정의 AI 갈래에서 API 키를 넣어 주세요. 다른 사용자가 올린 보정본은 그대로 받아 봅니다.', true);
+      say('이 PC에 보정에 쓸 AI가 없습니다. 클로드 Code(또는 Codex) 명령줄 도구를 설치해 로그인하거나, 설정의 AI 갈래에서 API 키를 넣어 주세요. 다른 사용자가 올린 보정본은 그대로 받아 봅니다.', true);
       return;
     }
     const sorted = [...S.engines].sort((a, b) => ((PREFER.indexOf(a.id) + 99) % 99) - ((PREFER.indexOf(b.id) + 99) % 99));

@@ -102,7 +102,7 @@ pub async fn fix_engines() -> R<Vec<FixEngine>> {
     let h = home()?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut out = vec![];
-        for (id, name) in [("codex", "챗GPT 구독"), ("claude", "클로드 구독")] {
+        for (id, name) in [("claude", "클로드 구독"), ("codex", "챗GPT 구독")] {
             if studycli::detect(id).found {
                 out.push(FixEngine { id: id.into(), name: name.into(), kind: "cli".into(), models: vec![] });
             }

@@ -171,7 +171,7 @@ pub fn start(home: &Home, d: &Value) -> (u16, Value) {
         "my_sermons": study::prompt::clean_my_sermons(d.get("my_sermons"), &depth),
         "paper_ref": study::prompt::clean_paper_ref(d.get("paper_ref")),
         "make_plan": d.get("make_plan").and_then(|v| v.as_bool()).unwrap_or(false),
-        "session_id": null, "status": "queued", "turns": [turn],
+        "session_id": null, "status": "queued", "turns": [turn], "ai_rev": study::settings::AI_REV,
     });
     let _ = write_job(home, &id, &j);
     (200, json!({"ok": true, "id": id}))
@@ -735,9 +735,14 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     let purpose = j.get("purpose").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let depth = j.get("depth").and_then(|v| v.as_str()).unwrap_or("normal").to_string();
     let notes = j.get("notes").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let mut engine = j.get("engine").and_then(|v| v.as_str()).unwrap_or("deepseek").to_string();
+    let mut engine = j.get("engine").and_then(|v| v.as_str()).unwrap_or(study::settings::DEFAULT_ENGINE).to_string();
     let mut model = j.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let q = turn.get("q").and_then(|v| v.as_str()).map(|s| s.to_string());
+    // 0.5.10 전에 챗GPT 구독으로 만든 연구(ai_rev 없음)의 남은 차례·이어 묻기·설계도는 클로드 Sonnet 이 한다.
+    if engine == "codex" && j.get("ai_rev").is_none() {
+        engine = study::settings::DEFAULT_ENGINE.into();
+        model = study::settings::DEFAULT_CLAUDE_MODEL.into();
+    }
     // 설교 설계도 차례(연구를 옮겨 담는 일): 자료 확인용 도구를 넉넉히, 논문 참고 지시는 넣지 않는다.
     let plan_turn = study::plan::is_plan(&turn);
     // 설계도 차례에서 고른 모델(구독 CLI 연구만).
@@ -831,14 +836,15 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
         run.all(&j, ti, resume.as_deref(), &mut rec)
     } else {
         let result = run_engine(home, cli, &engine, &model, &prompts, &mcp_url, resume.as_deref(), &mut rec, &cancel);
-        // 설정에 fallback 이 있고 결과가 한도(limit)면 그 엔진으로 이어서 한다.
-        let fallback = study::settings::load(home).fallback;
-        if result.status == "limit" && !fallback.is_empty() && fallback != engine {
-            let next_model = study::settings::load(home).model_for(&fallback, "");
-            rec.info("info", &format!("{} 사용 한도에 걸려 {}(으)로 이어서 합니다", study::engine_name(&engine), study::engine_name(&fallback)));
-            run_engine(home, cli, &fallback, &next_model, &prompts, &mcp_url, None, &mut rec, &cancel)
-        } else {
-            result
+        // 결과가 한도(limit)면 이어서 쓸 AI(settings::limit_fallback)로 넘기고, 없으면 알리고 멈춘다.
+        let st = study::settings::load(home);
+        match st.limit_fallback(&engine) {
+            Some(next) if result.status == "limit" => {
+                let next_model = st.model_for(next, &default_model_for(next));
+                rec.info("info", &format!("{} 사용 한도에 걸려 {}(으)로 이어서 합니다", study::engine_name(&engine), study::engine_name(next)));
+                run_engine(home, cli, next, &next_model, &prompts, &mcp_url, None, &mut rec, &cancel)
+            }
+            _ => result,
         }
     };
 
@@ -856,6 +862,18 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
     let result = if !paper_ref.is_null() && !result.md.is_empty() {
         let mut r = result;
         r.md = study::prompt::fix_paper_links(&r.md);
+        r
+    } else {
+        result
+    };
+
+    // 한도에 걸려 끝났으면 알린다(보고서 자리와 단계 기록에 같은 말).
+    let result = if result.status == "limit" {
+        let mut r = result;
+        let name = Some(study::engine_name(&r.engine)).filter(|n| !n.is_empty()).unwrap_or("AI");
+        let msg = format!("{name} 사용 한도에 걸려 멈췄습니다. 한도가 풀린 뒤 다시 해 주세요. 다른 AI·유료 API로 저절로 넘기지 않습니다.");
+        rec.info("error", &msg);
+        r.error = if r.error.is_empty() { msg } else { format!("{msg} ({})", r.error) };
         r
     } else {
         result
@@ -923,18 +941,19 @@ impl PlanRun<'_> {
         last
     }
 
-    /// 한 번 묻기. 한도에 걸리면 설정의 fallback 으로(고른 Gemini 는 다른 AI 로 넘기지 않는다).
+    /// 한 번 묻기. 한도에 걸리면 settings::limit_fallback 으로(고른 Gemini 는 다른 AI 로 넘기지 않는다).
     /// user(resumed, tools) 는 지시문.
     fn once(&self, user: &dyn Fn(bool, bool) -> String, resume: Option<&str>, rec: &mut Recorder) -> RunOut {
         let result = self.ask(self.engine, self.model, user(resume.is_some(), is_cli(self.engine)), resume, rec);
-        let fallback = study::settings::load(self.home).fallback;
-        if result.status != "limit" || fallback.is_empty() || fallback == self.engine {
-            return result;
-        }
-        let next_model = study::settings::load(self.home).model_for(&fallback, "");
-        rec.info("info", &format!("{} 사용 한도에 걸려 {}(으)로 이어서 합니다", study::engine_name(self.engine), study::engine_name(&fallback)));
+        let st = study::settings::load(self.home);
+        let next = match st.limit_fallback(self.engine) {
+            Some(next) if result.status == "limit" && self.engine != "agy" => next,
+            _ => return result,
+        };
+        let next_model = st.model_for(next, &default_model_for(next));
+        rec.info("info", &format!("{} 사용 한도에 걸려 {}(으)로 이어서 합니다", study::engine_name(self.engine), study::engine_name(next)));
         // 다른 AI 는 앞 대화가 없으니 연구를 다시 넣는다
-        self.ask(&fallback, &next_model, user(false, is_cli(&fallback)), None, rec)
+        self.ask(next, &next_model, user(false, is_cli(next)), None, rec)
     }
 
     fn ask(&self, engine: &str, model: &str, user: String, resume: Option<&str>, rec: &mut Recorder) -> RunOut {

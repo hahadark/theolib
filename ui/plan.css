@@ -103,15 +103,17 @@
   white-space:nowrap;cursor:pointer;box-shadow:none;
   transition:background var(--pl-t),color var(--pl-t),border-color var(--pl-t),opacity var(--pl-t);
 }
-:where(.pl-root) :is(input,textarea){
+:where(.pl-root) :is(input:not(:where([type="checkbox"],[type="radio"])),textarea){
   appearance:none;-webkit-appearance:none;margin:0;min-width:0;height:auto;
   font:inherit;letter-spacing:inherit;color:inherit;background:none;border:0;border-radius:0;box-shadow:none;
 }
+/* 체크박스·라디오는 모양을 지우지 않는다(지우면 체크 표시가 안 보인다). 여백과 색만 맞춘다. */
+:where(.pl-root) input:where([type="checkbox"],[type="radio"]){margin:0;accent-color:var(--pl-acc);cursor:pointer}
 :where(.pl-root) :is(p,h1,h2,h3,ul,ol){margin:0;padding:0}
 :where(.pl-root) :is(ul,ol){list-style:none}
 .pl-root button:disabled{opacity:.45;cursor:default}
 .pl-root :is(button,summary,a,[tabindex]):focus-visible{outline:2px solid var(--pl-acc);outline-offset:2px}
-.pl-root :is(input,textarea):focus-visible{outline:none}
+.pl-root :is(input,textarea):not(:where([type="checkbox"],[type="radio"])):focus-visible{outline:none}
 
 /* ============================================================ 3. 부품 — 단추 */
 .pl-btn{

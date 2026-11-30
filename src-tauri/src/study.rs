@@ -226,7 +226,28 @@ pub async fn ai_engines() -> R<Vec<EngineInfo>> {
 
         let mut out = Vec::new();
 
-        // 1. 딥시크(API)
+        // 1. 클로드 구독(CLI)
+        {
+            let info = theolib_core::studycli::detect("claude");
+            let model = st.model_for("claude", "sonnet");
+            out.push(EngineInfo {
+                id: "claude".into(),
+                kind: "cli".into(),
+                name: "클로드 구독".into(),
+                ready: info.found,
+                model: model.clone(),
+                models: vec!["sonnet".into(), "opus".into()],
+                note: "이 PC에 설치·로그인된 Claude Code CLI로 연구합니다".into(),
+                hint: None,
+                keyurl: None,
+                found: Some(info.found),
+                version: if info.version.is_empty() { None } else { Some(info.version) },
+                custom_url: None,
+                allowed: study::access::engine_allowed(&scope, "cli"),
+            });
+        }
+
+        // 2. 딥시크(API)
         if let Some(eng) = api("deepseek") {
             let mut models: Vec<String> = eng.models.iter().map(|s| s.to_string()).collect();
             let saved_model = study::keys::saved_model(&h, "deepseek");
@@ -248,27 +269,6 @@ pub async fn ai_engines() -> R<Vec<EngineInfo>> {
                 version: None,
                 custom_url: None,
                 allowed: study::access::engine_allowed(&scope, "api"),
-            });
-        }
-
-        // 2. 클로드 구독(CLI)
-        {
-            let info = theolib_core::studycli::detect("claude");
-            let model = st.model_for("claude", "sonnet");
-            out.push(EngineInfo {
-                id: "claude".into(),
-                kind: "cli".into(),
-                name: "클로드 구독".into(),
-                ready: info.found,
-                model: model.clone(),
-                models: vec!["sonnet".into(), "opus".into()],
-                note: "이 PC에 설치·로그인된 Claude Code CLI로 연구합니다".into(),
-                hint: None,
-                keyurl: None,
-                found: Some(info.found),
-                version: if info.version.is_empty() { None } else { Some(info.version) },
-                custom_url: None,
-                allowed: study::access::engine_allowed(&scope, "cli"),
             });
         }
 
