@@ -1252,7 +1252,7 @@
     box.querySelectorAll('[data-del]').forEach((el) => (el.onclick = async (ev) => {
       ev.stopPropagation();
       const id = el.dataset.del;
-      if (!confirm('이 연구를 삭제할까요?')) return;
+      if (!(await confirm('이 연구를 삭제할까요?'))) return;
       try {
         const r = await post('/api/study/delete', { id });
         if (r && r.ok) { toast('삭제했습니다'); loadList(); }
@@ -1513,7 +1513,7 @@
     setBack(S.j && S.j.mode === 'papers' ? 'AI 논문 연구' : 'AI 본문 연구');
     const del = $('#sdel');
     if (del) del.onclick = async () => {
-      if (!confirm('이 연구를 삭제할까요?')) return;
+      if (!(await confirm('이 연구를 삭제할까요?'))) return;
       try {
         const r = await post('/api/study/delete', { id: S.id });
         if (r && r.ok) { toast('삭제했습니다'); S.id = null; paintHome(); }

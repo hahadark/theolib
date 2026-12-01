@@ -116,7 +116,7 @@ async function loadSources() {
     const rm = Object.assign(document.createElement('button'), { textContent: '삭제' });
     rm.type = 'button'; rm.className = 'btn btn-danger';
     sync.onclick = async () => run(async () => { $('#progress').hidden = false; const u = await invoke('sync_source'); msg(u.length ? '갱신: ' + u.join(', ') : '바뀐 파일이 없습니다.'); await boot(); });
-    rm.onclick = async () => { if (!confirm('이 출처의 받은 자료와 검색 색인을 모두 지웁니다. 계속할까요?')) return; await run(async () => { await invoke('remove_source'); msg('지웠습니다.'); await boot(); loadSources(); }); };
+    rm.onclick = async () => { if (!(await confirm('이 출처의 받은 자료와 검색 색인을 모두 지웁니다. 계속할까요?'))) return; await run(async () => { await invoke('remove_source'); msg('지웠습니다.'); await boot(); loadSources(); }); };
     acts.append(sync, rm);
     d.append(acts);
     box.append(d);
@@ -251,7 +251,7 @@ function drawLocalButtons() {
     if (!chosen.length) return msg('가져올 항목을 고르세요.', true);
     const dup = chosen.filter((f) => statusOf(f) === '받음');
     let replace = false;
-    if (dup.length) replace = confirm(`이미 있는 항목 ${dup.length}개(${dup.slice(0, 3).map((d) => d.name).join(', ')}…)를 바꿉니다. [확인]=바꾸기, [취소]=건너뛰기`);
+    if (dup.length) replace = await confirm(`이미 있는 항목 ${dup.length}개(${dup.slice(0, 3).map((d) => d.name).join(', ')}…)를 바꿉니다. [확인]=바꾸기, [취소]=건너뛰기`);
     $('#progress').hidden = false;
     const [done, skipped] = await invoke('import_local', { items: chosen.map(({ license, sha256, ...rest }) => rest), replace });
     msg(`가져왔습니다 ${done.length}개${skipped.length ? `, 건너뜀 ${skipped.length}개` : ''}. 검색 색인은 백그라운드에서 만드는 중입니다.`);
@@ -261,7 +261,7 @@ function drawLocalButtons() {
   $('#itdel').onclick = () => run(async () => {
     const ids = files.filter((f) => sel.has(f.id) && statusOf(f) === '받음').map((f) => f.id);
     if (!ids.length) return msg('삭제할 항목을 고르세요.', true);
-    if (!confirm(`${ids.length}개 항목을 지웁니다. 계속할까요?`)) return;
+    if (!(await confirm(`${ids.length}개 항목을 지웁니다. 계속할까요?`))) return;
     await invoke('remove_items', { ids }); msg('지웠습니다.'); await boot(); await loadSources(); drawItems();
   });
 }
@@ -557,7 +557,7 @@ function bindGotCard() {
       const chip = del.closest('.got-chip');
       const ids = (chip.dataset.ids || '').split(',').filter(Boolean);
       if (!ids.length) return;
-      if (!confirm(`'${chip.querySelector('.got-chip-name').textContent}' 받은 자료를 지웁니다. 계속할까요?`)) return;
+      if (!(await confirm(`'${chip.querySelector('.got-chip-name').textContent}' 받은 자료를 지웁니다. 계속할까요?`))) return;
       await run(async () => {
         await invoke('remove_items', { ids });
         msg('지웠습니다.');
@@ -679,7 +679,7 @@ function drawItems() {
   $('#itdel').onclick = () => run(async () => {
     const ids = files.filter((f) => sel.has(f.id) && statusOf(f) !== '안 받음').map((f) => f.id);
     if (!ids.length) return msg('삭제할 받은 항목을 고르세요.', true);
-    if (!confirm(`${ids.length}개 항목을 지웁니다. 계속할까요?`)) return;
+    if (!(await confirm(`${ids.length}개 항목을 지웁니다. 계속할까요?`))) return;
     await invoke('remove_items', { ids });
     msg('지웠습니다.'); await boot(); await loadSources(); await refreshReceived();
   });
@@ -1552,12 +1552,12 @@ function buildPanelMenu() {
   }
 }
 
-$('#layout-save').onclick = () => {
+$('#layout-save').onclick = async () => {
   const name = prompt('배치 이름:');
   if (!name) return;
   const root = Layout.currentRoot();
   const existing = Layout.layoutNames().includes(name);
-  if (existing && !confirm(`"${name}" 배치를 덮어씁니다. 계속할까요?`)) return;
+  if (existing && !(await confirm(`"${name}" 배치를 덮어씁니다. 계속할까요?`))) return;
   Layout.saveLayout(name, root, true);
   lastName = name;
   toolbarName();
@@ -1762,7 +1762,7 @@ function renderFormatInto(host, target, opts) {
     common.querySelector('#fp-lb').onchange = (ev) => { Fmt.set({ lineBreak: ev.target.checked }); };
     common.querySelector('#fp-save').onclick = () => { const n = common.querySelector('#fp-preset-name').value.trim(); if (n) { Fmt.savePreset(n); refreshPreset(); } };
     common.querySelector('#fp-load').onclick = () => { const n = common.querySelector('#fp-preset').value; if (n) { Fmt.loadPreset(n); redraw(); renderAll(); } };
-    common.querySelector('#fp-del').onclick = () => { const n = common.querySelector('#fp-preset').value; if (n && confirm(`"${n}" 묶음을 지웁니다.`)) { Fmt.deletePreset(n); refreshPreset(); } };
+    common.querySelector('#fp-del').onclick = async () => { const n = common.querySelector('#fp-preset').value; if (n && (await confirm(`"${n}" 묶음을 지웁니다.`))) { Fmt.deletePreset(n); refreshPreset(); } };
     common.querySelector('#fp-default').onclick = () => { Fmt.resetToDefault(); redraw(); renderAll(); };
 
     showTarget('body');
@@ -2011,7 +2011,7 @@ $('#updcheck').onclick = async () => {
   $('#updcheck').disabled = false;
 };
 $('#updgo').onclick = async () => {
-  if (!confirm('앱을 닫고 새 판으로 바꿔 다시 시작합니다. 편집 중인 메모가 있으면 먼저 저장해 주세요. 지금 다시 시작할까요?')) return;
+  if (!(await confirm('앱을 닫고 새 판으로 바꿔 다시 시작합니다. 편집 중인 메모가 있으면 먼저 저장해 주세요. 지금 다시 시작할까요?'))) return;
   try { await invoke('update_install'); } catch (x) { $('#updmsg').textContent = String(x); }
 };
 $('#updtokensave').onclick = async () => {

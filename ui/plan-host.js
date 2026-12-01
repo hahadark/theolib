@@ -82,7 +82,7 @@
     kind: 'app',
     defaults: { preacher: '', service: '' },
     toast,
-    confirm: (msg) => Promise.resolve(window.confirm(msg)),
+    confirm: async (msg) => !!(await window.confirm(msg)),
     copy: (text) => navigator.clipboard.writeText(text),
     async download(name, text) {
       const p = await invoke('save_text', { name, text });
@@ -226,7 +226,7 @@
         // 같은 날짜·같은 예배의 설교가 있으면 덮어쓰게 되므로 먼저 묻는다.
         const list = (await api('GET', '/api/me/sermons')).items || [];
         const same = list.find((x) => x.date === s.date && x.service === s.service);
-        if (same && !window.confirm(`${s.date} ${s.service}에 이미 '${same.title || '제목 없음'}' 설교가 있습니다. 이 설계도로 덮어쓸까요?`)) return { ok: false, error: '' };
+        if (same && !(await window.confirm(`${s.date} ${s.service}에 이미 '${same.title || '제목 없음'}' 설교가 있습니다. 이 설계도로 덮어쓸까요?`))) return { ok: false, error: '' };
         const r = await api('POST', '/api/me/sermons', { action: 'save', date: s.date, service: s.service, title: s.title, passage: s.ref, summary: s.summary || '', text: s.text });
         return { ok: !!r.ok, error: r.error || '' };
       } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }

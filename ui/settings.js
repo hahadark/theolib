@@ -831,7 +831,7 @@
   }
 
   async function memDel(id) {
-    if (!confirm('이 키를 삭제할까요?')) return;
+    if (!(await confirm('이 키를 삭제할까요?'))) return;
     try {
       await invoke('web_api', { method: 'POST', path: '/api/me/aikeys', body: { provider: id, delete: true } });
       draftOf('mem:' + id).key = '';
