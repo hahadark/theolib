@@ -195,8 +195,11 @@
     return s;
   }
 
+  // 숨은 출처 표시 <!--[…](#/read/…)--> 는 화면·복사에 내지 않는다(설계도는 연구 원문에서 읽는다).
+  function mdHidden(md) { return (md || '').replace(/[ \t]*<!--(?:(?!-->)[\s\S])*-->/g, ''); }
+
   function mdHtml(md) {
-    const L = (md || '').replace(/\r/g, '').split('\n');
+    const L = mdHidden(md).replace(/\r/g, '').split('\n');
     let out = '';
     let i = 0;
     const isList = (l) => /^\s*([-*+]|\d+[.)])\s+/.test(l);
@@ -253,7 +256,7 @@
   }
 
   function mdPlain(md) {
-    return (md || '').replace(/\r/g, '').split('\n').filter((l) => !/^\s*\|?\s*:?-{3,}/.test(l)).map((l) => {
+    return mdHidden(md).replace(/\r/g, '').split('\n').filter((l) => !/^\s*\|?\s*:?-{3,}/.test(l)).map((l) => {
       l = l.replace(/\[([^\]]+)\]\((#\/[^)]*)\)/g, '$1').replace(/\[([^\]]+)\]\((https?:[^)]*)\)/g, '$1 ($2)');
       l = l.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2').replace(/`([^`]+)`/g, '$1');
       if (/^\s*\|.*\|\s*$/.test(l)) return l.trim().replace(/^\||\|$/g, '').split('|').map((x) => x.trim()).filter(Boolean).join(' / ');
@@ -268,7 +271,7 @@
     let cur = null;
     for (const l of (md || '').replace(/\r/g, '').split('\n')) {
       const h = l.match(/^(#{2,3})\s+(.*)$/);
-      if (h) { cur = { lv: h[1].length, title: h[2].replace(/\*\*/g, '').trim(), lines: [l] }; out.push(cur); }
+      if (h) { cur = { lv: h[1].length, title: mdHidden(h[2]).replace(/\*\*/g, '').trim(), lines: [l] }; out.push(cur); }
       else if (cur) cur.lines.push(l);
     }
     return out.map((s, i) => {

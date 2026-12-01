@@ -230,8 +230,10 @@
 
   /* ------------------------------------------------------------ AI 연구에서 가져오기 (2026-11-30)
      host.listStudies·getStudy·studyPlan·studyPlanSaved 가 있는 곳(웹)에서만 쓴다. 앱 host 에 없으면 단추도 보이지 않는다. */
+  // 숨은 출처 표시 <!--[…](#/read/…)--> (2026-12-01): 링크는 linksIn 이 원문에서 거두고, 항목 글에서는 통째로 뺀다
+  var HIDDEN = /[ \t]*<!--(?:(?!-->)[\s\S])*-->/g;
   function mdToPlain(md) {                                // 연구 글 → 항목에 넣을 맨글(링크는 이름만)
-    return String(md || '').replace(/\r/g, '').split('\n').filter(function (l) { return !/^\s*\|?\s*:?-{3,}/.test(l) && !/^\s*-{3,}\s*$/.test(l); }).map(function (l) {
+    return String(md || '').replace(HIDDEN, '').replace(/\r/g, '').split('\n').filter(function (l) { return !/^\s*\|?\s*:?-{3,}/.test(l) && !/^\s*-{3,}\s*$/.test(l); }).map(function (l) {
       l = l.replace(/\[([^\]]+)\]\((?:#\/|https?:)[^)]*\)/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2').replace(/`([^`]+)`/g, '$1');
       if (/^\s*\|.*\|\s*$/.test(l)) return l.trim().replace(/^\||\|$/g, '').split('|').map(function (x) { return x.trim(); }).filter(Boolean).join(' / ');
       var h = l.match(/^#{1,6}\s+(.*)$/);
@@ -263,7 +265,7 @@
     return null;
   }
   function inlinePlain(s) {                               // 한 줄 안의 마크다운 → 맨글(링크는 이름만)
-    return String(s || '').replace(MDLINK, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2')
+    return String(s || '').replace(HIDDEN, '').replace(MDLINK, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2')
       .replace(/`([^`]+)`/g, '$1').replace(/\s+/g, ' ').trim();
   }
   function cleanTitle(s) { return inlinePlain(s).replace(/^[#\s]+/, '').replace(/\s*[:：]\s*$/, '').trim(); }

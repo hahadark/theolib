@@ -858,10 +858,14 @@ fn run_turn(home: &Home, cli: &dyn CliRunner, id: &str, ti: usize, on: &mut dyn 
         result
     };
 
-    // 논문 참고: 논문 링크 쪽의 'p.' 를 바로잡는다(서버와 같게).
-    let result = if !paper_ref.is_null() && !result.md.is_empty() {
+    // 본문의 괄호 출처 → 숨은 표시, '참고한 자료' 채우기, 링크 쪽의 'p.' 바로잡기(서버와 같게). 설계도 차례는 JSON 이라 건드리지 않는다.
+    let result = if !plan_turn && !result.md.is_empty() {
         let mut r = result;
-        r.md = study::prompt::fix_paper_links(&r.md);
+        // 정리에 실패해도 보고서는 그대로 남긴다.
+        match std::panic::catch_unwind(|| study::cite::hide(&r.md)) {
+            Ok(md) => r.md = md,
+            Err(_) => rec.info("info", "출처 정리에 실패해 AI 가 쓴 글을 그대로 둡니다"),
+        }
         r
     } else {
         result

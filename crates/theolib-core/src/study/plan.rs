@@ -1,6 +1,7 @@
 //! AI 연구 → 설교 설계도 (웹 서재 scripts/study_plan.py 를 옮김, 2026-11-30. 같은 날 '옮겨 담기'로 고침).
 //! 끝난 연구에 '설계도' 차례를 더해 같은 AI 로 JSON 설계도를 쓰게 하고,
 //! 그 답을 설교 설계도(ui/plan.js 의 plan 모양)로 바꾼다. 저장은 화면(설계도 host)이 한다.
+use crate::study::cite::strip_hidden;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -32,6 +33,7 @@ const PROMPT: &str = r##"[설교 설계도 만들기]
 - 출처: 연구에 적힌 링크(#/read/<book_id>/<쪽>)를 link 에 글자 그대로 쓰고, src 에 《책 제목》 쪽(논문은 저자, 「논문 제목」, 학술지 쪽)을 쓴다.
   출처 하나에 항목 하나: 링크가 둘 이상 붙은 내용은 출처마다 항목을 나눈다. 연구에 없는 주소·서지를 지어내지 않는다.
   출처가 없는 내용(연구의 판단·AI 설명)은 link 를 비우고 type 을 "ai" 로 한다.
+  연구 본문의 <!--[…](#/read/…)--> 는 화면에 안 보이게 둔 출처 표시다. 그 표시가 붙은 문장·인용·표 줄의 출처이니 그 항목의 src·link 에 옮기고, text 에는 <!-- --> 표시를 쓰지 않는다.
 
 [칸 나누기]
 - 대지 수(2~4)는 연구 내용에 맞게 정한다. 사관님이 앞에서 밝힌 뜻(요청, 버튼으로 고른 답, 이어서 묻기의 말: 대지 수·무게, 적용 방향, 제목 등)이 있으면 그대로 따른다.
@@ -419,7 +421,7 @@ fn item(x: &Value, ids: &mut Ids, jid: &str, budget: &mut Budget, top: bool) -> 
         return None;
     }
     let mut text = sv(x.get("text")).trim().to_string();
-    let mut src = sv(x.get("src")).trim().to_string();
+    let mut src = strip_hidden(&sv(x.get("src"))).trim().to_string();
     let mut link = link_of(&sv(x.get("link")));
     // 글 안에 [이름](#/read/…) 꼴 링크가 있으면 첫 것을 출처로(나머지는 하위 항목으로), 글은 이름만 남긴다
     let mut found: Vec<(String, String)> = mdlink().captures_iter(&text).map(|m| (m[1].to_string(), m[2].to_string())).collect();
@@ -437,7 +439,8 @@ fn item(x: &Value, ids: &mut Ids, jid: &str, budget: &mut Budget, top: bool) -> 
             extra.push((name, lk));
         }
     }
-    text = mdlink().replace_all(&text, "$1").to_string();
+    // 숨은 출처 표시는 링크만 위에서 거두고 글에서는 뺀다
+    text = mdlink().replace_all(&strip_hidden(&text), "$1").to_string();
     text = bold().replace_all(&text, "$1").trim().to_string();
     if text.is_empty() {
         return None;
@@ -491,7 +494,7 @@ fn branch(kind: &str, name: &str, thesis: &str, items: Option<&Value>, ids: &mut
             out.push(it);
         }
     }
-    json!({"id": ids.next("b"), "kind": kind, "name": char_head(name.trim(), 80), "thesis": char_head(thesis.trim(), 300), "items": out})
+    json!({"id": ids.next("b"), "kind": kind, "name": char_head(strip_hidden(name).trim(), 80), "thesis": char_head(strip_hidden(thesis).trim(), 300), "items": out})
 }
 
 fn sec(v: Option<&Value>) -> Value {
@@ -547,9 +550,9 @@ pub fn to_plan(raw: &serde_json::Map<String, Value>, j: &Value, ti: usize, plan_
     let ref_ = if passage_job(j) { jref.to_string() } else { sv(raw.get("ref")) };
     let purpose = j.get("purpose").and_then(|v| v.as_str()).unwrap_or("");
     Some(json!({
-        "id": plan_id, "title": char_head(sv(raw.get("title")).trim(), 120), "ref": char_head(ref_.trim(), 100),
+        "id": plan_id, "title": char_head(strip_hidden(&sv(raw.get("title"))).trim(), 120), "ref": char_head(ref_.trim(), 100),
         "info": {"date": "", "place": "", "service": service_of(purpose), "preacher": ""},
-        "big": char_head(sv(raw.get("big")).trim(), 300), "branches": br, "updated": now_ms() as u64,
+        "big": char_head(strip_hidden(&sv(raw.get("big"))).trim(), 300), "branches": br, "updated": now_ms() as u64,
         "study": {"id": jid, "ti": ti, "ref": char_head(jref, 200), "mode": j.get("mode").and_then(|v| v.as_str()).unwrap_or("passage")},
         "dropped": budget.dropped,
     }))
@@ -565,7 +568,8 @@ fn plain(s: &str) -> String {
     static CODE: OnceLock<Regex> = OnceLock::new();
     static MARK: OnceLock<Regex> = OnceLock::new();
     static WS: OnceLock<Regex> = OnceLock::new();
-    let s = mdlink().replace_all(s, "$1");
+    let s = strip_hidden(s);
+    let s = mdlink().replace_all(&s, "$1");
     let s = bold().replace_all(&s, "$1");
     let s = re(&ITALIC, r"(^|[^*])\*([^*\n]+)\*").replace_all(&s, "$1$2");
     let s = re(&CODE, r"`([^`]+)`").replace_all(&s, "$1");
@@ -890,6 +894,87 @@ mod tests {
         assert_eq!(items_of(&plan).len(), 400);
         assert!(plan["dropped"].as_i64().unwrap() >= 50);
         assert!(to_md(&plan).contains("넣지 못했습니다"));
+    }
+
+    /// 웹 test_study_plan_import.py 의 LONG_REPORT 그대로.
+    const LONG_REPORT: &str = r##"# 행 7:54-60 본문 연구
+> **한 줄 요약:** 일어서 계신 예수님을 본 스데반.
+
+## 1. 본문의 자리와 배경
+- **전환점.** 스데반의 순교는 분기점이다 ([《옥스퍼드 원어성경대전》 537쪽](#/read/177d54057535/537)). 《NIV 적용주석》은 문을 상황적으로 열었다고 정리한다 ([《NIV 적용주석 사도행전》 312쪽](#/read/24301995a31e/312)).
+- 논문: Loba-Mkole은 문학적 경첩이라 분석한다 ([Loba-Mkole, 《HTS》 61, 학술지 306쪽](#/read/pad613dae2a4/16)).
+
+## 4. 핵심 낱말
+- **διεπρίοντο (디에프리온토):** 톱으로 켜다 ([《그랜드종합주석 · 사도행전》 128쪽](#/read/291c300bc7af/128)).
+
+> 칼빈: "하나님께서는 가장 맹렬하게 날뛰는 맹수를 순간적으로 길들이셨다" ([《칼빈주석5》 288쪽](#/read/e38aca63bb80/288))
+
+## 7. 설교 개요 제안
+**제목 후보**
+1. 「나를 향해 일어서 계신 예수님」
+
+**서론 (지난주와 연결)**
+- 지난 두 주를 짧게 되짚는다.
+
+**대지 1. 같은 말씀, 정반대의 두 얼굴 (54절)**
+- **본문 근거:** 54절 "마음에 찔려"
+- **적용 (은혜 → 응답 → 열매):**
+  - *은혜:* 하나님이 찌르실 때는 살리시려는 사랑이다([《옥스퍼드 원어성경대전》 641쪽](#/read/177d54057535/641)).
+  - *응답:* 귀를 막지 않는다.
+  - *열매:* 멈추어 기도한다.
+
+**대지 2. 하늘에서는 주님이 일어서셨습니다 (55-56절)**
+- 서 계신 예수님.
+
+**결론 및 통성기도**
+- 성령 충만은 예수님 충만이다.
+
+## 8. 예화와 적용 거리
+- **존 웨슬리의 말:** "우리 교인들은 잘 죽는다" ([《사도행전 5》 514쪽](#/read/1d56fb99ab0a/514)).
+
+| 설교자 | 제목 |
+|---|---|
+| 곽선희 | 「성령 충만한 자의 고백」 |
+
+```choices
+{"questions": []}
+```
+"##;
+
+    fn hidden_job() -> Value {
+        json!({"id": "20261201-000000-abcd", "ref": "행 7:54-60", "mode": "passage", "purpose": "금요기도회 설교",
+               "turns": [{"q": null, "status": "done", "md": crate::study::cite::hide(LONG_REPORT)}, {"kind": "plan", "plan_id": "p1764460800000"}]})
+    }
+
+    #[test]
+    fn ai_item_with_marker() {
+        let raw = json!({"title": "t", "points": [{"name": "a <!--[《x》 1쪽](#/read/x/1)-->", "items": [
+            {"text": "분기점이다 <!--[《옥스퍼드》 537쪽](#/read/177d54057535/537)-->.", "type": "comm"}]}]});
+        let plan = to_plan(raw.as_object().unwrap(), &hidden_job(), 1, "p1764460800000").unwrap();
+        let it = &plan["branches"][1]["items"][0];
+        assert_eq!(it["text"], "분기점이다.");
+        assert_eq!(it["src"], "《옥스퍼드》 537쪽");
+        assert_eq!(it["link"], json!({"t": "page", "book": "177d54057535", "page": 537}));
+        assert_eq!(plan["branches"][1]["name"], "a");
+        assert!(prompt_text(true).contains("<!--[…](#/read/…)-->"));
+    }
+
+    #[test]
+    fn missing_links_added_from_hidden_report() {
+        let raw = json!({"title": "t", "points": [{"name": "a", "items": [{"text": "하나"}]}]});
+        let plan = to_plan(raw.as_object().unwrap(), &hidden_job(), 1, "p1764460800000").unwrap();
+        let items = items_of(&plan);
+        let got: HashSet<(String, i64)> = items.iter().filter(|c| c["link"]["t"] == "page")
+            .map(|c| (c["link"]["book"].as_str().unwrap().to_string(), c["link"]["page"].as_i64().unwrap())).collect();
+        let want = regex::Regex::new(r"#/read/([\w-]+)/(\d+)").unwrap();
+        for m in want.captures_iter(LONG_REPORT) {
+            assert!(got.contains(&(m[1].to_string(), m[2].parse().unwrap())), "{} {}", &m[1], &m[2]);
+        }
+        for c in &items {
+            let (t, s) = (c["text"].as_str().unwrap(), c["src"].as_str().unwrap());
+            assert!(!t.contains("<!--") && !t.contains("-->") && !s.contains("<!--"), "{t} / {s}");
+        }
+        assert!(items.iter().any(|c| c["text"].as_str().unwrap().contains("맹수를 순간적으로") && c["link"]["book"] == "e38aca63bb80"));
     }
 
     #[test]

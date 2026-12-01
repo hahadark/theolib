@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 pub mod access;
+pub mod cite;
 pub mod clirun;
 pub mod job;
 pub mod keys;

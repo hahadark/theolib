@@ -14,7 +14,10 @@ pub const SYSTEM: &str = r#"너는 신학 서재 이용자의 설교·성경 연
 5. 원어(헬라어·히브리어)는 OCR 본문에서 빠져 있다. 원어 설명이 꼭 필요하면 view_original_page로 원본 쪽 그림을 보고 확인한다(꼭 필요한 1~3쪽만).
 
 [쓰기 원칙]
-- 서재에서 읽은 내용에는 반드시 출처를 마크다운 링크로 단다. 형식: [《책 제목》 23쪽](#/read/<book_id>/23)  (book_id와 쪽은 도구 결과의 값 그대로)
+- 서재에서 읽은 내용의 출처는 '숨은 출처 표시'로 단다. 꼴: <!--[《책 제목》 23쪽](#/read/<book_id>/23)-->  (book_id와 쪽은 도구 결과의 값 그대로). 그 내용이 담긴 문장의 마침표 앞(목록·인용(>) 줄은 줄 끝, 표는 칸 안)에 붙이고, 출처가 둘 이상이면 한 표시 안에 ; 로 이어 쓴다.
+  이 표시는 화면에 보이지 않지만 설교 설계도가 이것으로 문장과 출처를 짝짓는다. 서재에서 가져온 문장·인용·낱말 풀이·예화·표의 줄마다 빠뜨리지 않는다. 제목 줄에는 달지 않는다.
+- 보이는 본문에는 괄호 출처·쪽수·링크를 쓰지 않는다. ([《…》 23쪽](…)) 나 (《…》 23쪽) 같은 꼴은 금지다. 누구의 견해인지는 '키너는 …라고 본다', '《NIV 적용주석》은 …라고 설명한다'처럼 문장 속에서 저자·주석·책 이름만 자연스럽게 말한다. 인용(>)도 '칼빈: "…"'처럼 이름만 보인다.
+- 책 제목·쪽수·바로가기 링크를 보이게 쓰는 곳은 보고서 아래쪽의 「더 읽어 볼 자료」와 「참고한 자료」 절뿐이다. 꼴: [《책 제목》 23쪽](#/read/<book_id>/23). 본문에서 숨은 표시를 단 자료는 빠짐없이 「참고한 자료」에 링크와 함께 넣는다.
 - 서재 자료가 아닌 일반 지식으로 쓴 내용은 문장 끝에 '(일반 지식)'이라고 표시한다. 자료에 없는 것을 자료에 있는 것처럼 쓰지 않는다.
 - 이용자 본인만 쓰는 개인 연구 자료이므로 저작권 때문에 인용을 줄일 필요가 없다. 설교에 쓸 만한 핵심 문장·단락은 원문 그대로 길게 인용해도 된다(인용은 > 인용문으로).
 - 주석가들이 서로 다르게 해석하는 곳은 '같은 점/다른 점'을 분명히 나누고, 어느 해석이 문맥에 더 맞는지 근거와 함께 의견을 말한다.
@@ -49,7 +52,7 @@ pub const REPORT: &str = r#"[보고서 틀] (목적에 맞게 분량 조절, 해
 ## 7. 설교 개요 제안 ({purpose}에 맞게: 제목 후보 2~3개, 서론, 대지 2~3개(각 대지마다 본문 근거·설명·적용), 결론. 은혜→응답→열매 흐름)
 ## 8. 예화와 적용 거리 (서재에서 찾은 것은 출처, 아니면 (일반 지식))
 ## 9. 더 읽어 볼 자료 (찾았지만 읽지 못한 관련 자료, 링크)
-## 참고한 자료 (실제로 읽은 자료 목록, 링크)"#;
+## 참고한 자료 (실제로 읽은 자료 목록, 링크. 본문에서 출처를 단 자료는 빠짐없이)"#;
 
 /// CHOICES_NOTE 대체본.
 pub const CHOICES_NOTE: &str = r#"[답 끝에 반드시 넣을 버튼 블록] 답의 맨 마지막에 아래 형식의 블록을 꼭 하나 넣는다(이용자가 버튼으로 고름).
@@ -155,7 +158,7 @@ pub fn paper_ref_block(paper_ref: &serde_json::Value, depth: &str, follow: bool)
     let ko = lang == "ko";
     let scope = if ko { "한국어 논문만" } else { "한국어·영어 논문" };
     let lang_rule = if ko { " 한국어 논문만 쓰므로 find_papers 에 lang=\"ko\" 를 꼭 넣고, 영어 논문은 찾거나 읽거나 인용하지 않는다." } else { "" };
-    let link = "[저자, 「논문 제목」, 《학술지》 권(호), 학술지 쪽](#/read/<book_id>/<PDF 쪽 숫자>)  예: [홍길동, 「제목」, 《구약논단》 37(2), 156쪽](#/read/pa0123456789/3)\n   링크 끝에는 숫자만 쓴다('p.' 를 붙이지 않음). 링크의 쪽은 도구 결과의 p.N(PDF 쪽), 글로 밝히는 쪽은 도구 결과의 '학술지 N쪽'이다. 학술지 쪽을 모르면 'PDF N쪽'이라고 쓴다.";
+    let link = "<!--[저자, 「논문 제목」, 《학술지》 권(호), 학술지 쪽](#/read/<book_id>/<PDF 쪽 숫자>)-->  예: <!--[홍길동, 「제목」, 《구약논단》 37(2), 156쪽](#/read/pa0123456789/3)-->\n   링크 끝에는 숫자만 쓴다('p.' 를 붙이지 않음). 링크의 쪽은 도구 결과의 p.N(PDF 쪽), 글로 밝히는 쪽은 도구 결과의 '학술지 N쪽'이다. 학술지 쪽을 모르면 'PDF N쪽'이라고 쓴다.\n   위 꼴은 '숨은 출처 표시'다. 서재 자료와 똑같이 본문에는 괄호 출처 없이 저자·논문 이름만 문장 속에 말하고 이 표시를 붙인다. '참고한 논문' 목록에는 보이는 링크로 쓰고, 본문에서 표시를 단 쪽은 그 논문 줄에 빠짐없이 넣는다.";
     if follow {
         return format!("[논문 참고] 이 연구는 공개 학술 논문({scope})도 함께 참고한다. 논문을 더 찾을 때는 find_papers, 읽을 때는 read_pages.{lang_rule} 실제로 읽은 논문만 인용하고, 논문 출처 링크 형식은 같다: {link}");
     }
@@ -177,40 +180,6 @@ pub fn paper_ref_block(paper_ref: &serde_json::Value, depth: &str, follow: bool)
     s.push("- 논문은 주석·설교를 대신하지 않고 보탠다. 해설·쟁점에서 논문의 해석이 주석과 같거나 다른 곳을 짚고, 구세군·웨슬리안 관점 논문의 통찰은 [구세군·웨슬리안] 표시를 붙인다.".to_string());
     s.push("- 보고서 맨 끝('참고한 자료' 다음)에 '## 참고한 논문' 절을 둔다: '### 읽은 논문' (서지 꼴: 저자, 「제목」, 《학술지》 권(호) (연도): 쪽. 과 링크), '### 찾았지만 읽지 못한 논문'. 이 범위에서 맞는 논문을 찾지 못했으면 '이 범위의 논문에서는 찾지 못함'이라고 쓴다.".to_string());
     s.join("\n")
-}
-
-/// 링크 쪽 앞의 'p.' 를 지운다(`(#/read/<id>/p.3)` → `(#/read/<id>/3)`). 서버 run_turn 의 논문 참고 바로잡기와 같다.
-pub fn fix_paper_links(md: &str) -> String {
-    let mut out = String::with_capacity(md.len());
-    let mut rest = md;
-    while let Some(i) = rest.find("(#/") {
-        out.push_str(&rest[..i]);
-        let tail = &rest[i..];
-        let end = tail.find(')').unwrap_or(tail.len());
-        let inner = &tail[..end];
-        out.push_str(fix_one_link(inner).as_deref().unwrap_or(inner));
-        rest = &tail[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn fix_one_link(inner: &str) -> Option<String> {
-    let body = inner.strip_prefix("(#/")?;
-    let (kind, after) = body.split_once('/')?;
-    if kind != "read" && kind != "view" {
-        return None;
-    }
-    let (id, page) = after.split_once('/')?;
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-        return None;
-    }
-    let p = page.strip_prefix('p')?;
-    let p = p.strip_prefix('.').unwrap_or(p).trim_start();
-    if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!("(#/{kind}/{id}/{p}"))
 }
 
 /// images=false 이면 SYSTEM 의 원본 그림 문장을 원어 자료 확인 문장으로 바꾼다.
@@ -253,6 +222,9 @@ fn build_first_prompt_pr(ref_: &str, purpose: &str, depth: &str, notes: &str, my
     s.join("\n\n")
 }
 
+/// 이어 묻기의 출처·쓰기 원칙(웹 study.py FOLLOW_HIDDEN).
+const FOLLOW_HIDDEN: &str = "출처 표시 방식과 쓰기 원칙은 같다(본문에는 괄호 출처 없이 이름만 자연스럽게, 출처 링크는 숨은 표시 <!--[…](#/read/…)--> 로, 이번 답에서 쓴 자료는 끝의 '## 참고한 자료' 절에 보이는 링크로). 답은 마크다운으로, 질문에 맞는 분량으로.";
+
 /// 이어 묻기 turn 의 사용자 지시.
 fn build_ask_prompt(ref_: &str, purpose: &str, q: &str, prev_md: &str) -> String {
     let s = vec![
@@ -262,7 +234,7 @@ fn build_ask_prompt(ref_: &str, purpose: &str, q: &str, prev_md: &str) -> String
             &p[..cut]
         }),
         format!("[이어서 질문] {q}"),
-        "앞에서 쓴 본문 연구를 바탕으로 답하되, 필요하면 서재를 더 찾아 읽는다. 출처 링크 형식과 쓰기 원칙은 같다. 답은 마크다운으로, 질문에 맞는 분량으로.".to_string(),
+        format!("앞에서 쓴 본문 연구를 바탕으로 답하되, 필요하면 서재를 더 찾아 읽는다. {FOLLOW_HIDDEN}"),
         CHOICES_NOTE.to_string(),
     ];
     s.join("\n\n")
@@ -313,6 +285,8 @@ pub fn get_full(home: &Home, ref_: &str, purpose: &str, depth: &str, notes: &str
             "my_sermons": my,
             "q": q,
             "prev_md": prev_md,
+            // 이 앱은 본문의 숨은 출처 표시를 감추고 정리하므로(study::cite) 새 형식 지시문을 받는다.
+            "cite": "hidden",
             "paper_ref": if paper_on { json!({"on": true, "lang": paper_ref["lang"]}) } else { serde_json::Value::Null },
         });
         match crate::web::api(home, "POST", "/api/study/appprompt", Some(&req)) {
@@ -393,7 +367,16 @@ mod my_tests {
     }
 
     #[test]
-    fn paper_ref_clean_block_links() {
+    fn fallback_prompts_use_hidden_citations() {
+        assert!(SYSTEM.contains("<!--[《책 제목》 23쪽](#/read/<book_id>/23)-->"));
+        assert!(!SYSTEM.contains("반드시 출처를 마크다운 링크로"));
+        assert!(paper_ref_block(&json!({"lang": "ko"}), "quick", false).contains("<!--[저자"));
+        let follow = build_ask_prompt("행 7", "주일 설교", "더", "앞");
+        assert!(follow.contains("<!--[…](#/read/…)-->") && follow.contains("## 참고한 자료"));
+    }
+
+    #[test]
+    fn paper_ref_clean_block() {
         assert_eq!(clean_paper_ref(None), serde_json::Value::Null);
         assert_eq!(clean_paper_ref(Some(&json!({"on": false, "lang": "ko"}))), serde_json::Value::Null);
         assert_eq!(clean_paper_ref(Some(&json!({"on": true, "lang": "ko"}))), json!({"lang": "ko"}));
@@ -413,10 +396,6 @@ mod my_tests {
         let p = build_first_prompt_pr("행 7", "주일 설교", "normal", "", "", &all);
         assert!(p.find("[논문 참고]").unwrap() < p.find("[보고서 틀]").unwrap());
 
-        assert_eq!(
-            fix_paper_links("[a](#/read/pa0123456789/p.3) [b](#/read/abc/p 12) [c](#/view/x/4) (#/read/x/pp) [d](#/read/x/p.) [e](#/plan/x/p.3)"),
-            "[a](#/read/pa0123456789/3) [b](#/read/abc/12) [c](#/view/x/4) (#/read/x/pp) [d](#/read/x/p.) [e](#/plan/x/p.3)"
-        );
         assert_eq!(paper_ref_extra("quick"), (6, 3));
     }
 }
