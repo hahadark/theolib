@@ -32,10 +32,12 @@ jobs:
       - name: Tauri CLI 설치 (미리 빌드된 실행 파일)
         run: cargo binstall tauri-cli --version ^2 --no-confirm --locked
 
-      - name: 빌드 (NSIS 설치본)
+      - name: 빌드 (NSIS 설치본 + 로컬 MCP 서버)
         env:
           THEOLIB_DEFAULT_BASE: ${{ secrets.THEOLIB_DEFAULT_BASE }}
-        run: cargo tauri build --bundles nsis
+        run: |
+          cargo tauri build --bundles nsis
+          cargo build --release -p theolib --bin theolib-mcp
 
       - name: 설치본 이름 정리
         shell: pwsh
@@ -46,6 +48,7 @@ jobs:
           # 포터블: 설치 없이 실행. portable.txt 가 있으면 자료·설정을 이 폴더의 data 에 둔다. 내장 기본 자료는 resources/free 에서 처음 실행 때 설치된다.
           New-Item -ItemType Directory -Force -Path portable/resources/free | Out-Null
           Copy-Item target/release/theolib-app.exe -Destination "portable/Theolib.exe"
+          Copy-Item target/release/theolib-mcp.exe -Destination "portable/theolib-mcp.exe"
           Copy-Item src-tauri/resources/free/* -Destination "portable/resources/free/"
           Set-Content -Encoding utf8 -Path "portable/portable.txt" -Value "이 파일이 있으면 자료를 이 폴더의 data 안에 둡니다(포터블 모드). 지우지 마세요."
           Set-Content -Encoding utf8 -Path "portable/읽어 보세요.txt" -Value @(

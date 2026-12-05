@@ -107,6 +107,11 @@ pub fn resolve_book(s: &str) -> Option<i64> {
 
 /// "행 24:10", "사도행전 24", "Acts 24:10-12", "행24:10" → (책, 장, 절?)
 pub fn parse_ref(input: &str) -> Option<(i64, i64, Option<i64>)> {
+    parse_ref_range(input).map(|(b, c, v, _)| (b, c, v))
+}
+
+/// "행 24:10-12", "요 3:16~18", "사도행전 24" → (책, 장, 시작절?, 끝절?)
+pub fn parse_ref_range(input: &str) -> Option<(i64, i64, Option<i64>, Option<i64>)> {
     let low = input.trim().to_lowercase();
     let mut best: Option<(usize, i64)> = None;
     for b in books() {
@@ -127,11 +132,23 @@ pub fn parse_ref(input: &str) -> Option<(i64, i64, Option<i64>)> {
         None => (rest, None),
     };
     let ch: i64 = chs.trim().trim_end_matches('장').parse().ok()?;
-    let v = vs.and_then(|x| {
-        let d: String = x.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
-        d.parse().ok()
-    });
-    Some((bk, ch, v))
+    let (v1, v2) = match vs {
+        Some(x) => {
+            let trimmed = x.trim();
+            let d1: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let v1: Option<i64> = d1.parse().ok();
+            let after = trimmed[d1.len()..].trim_start_matches(|c: char| c.is_whitespace() || c == '절');
+            let v2: Option<i64> = after
+                .strip_prefix(['-', '~', '–', '—'])
+                .and_then(|r| {
+                    let d2: String = r.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+                    d2.parse().ok()
+                });
+            (v1, v2)
+        }
+        None => (None, None),
+    };
+    Some((bk, ch, v1, v2))
 }
 
 #[cfg(test)]
@@ -142,6 +159,9 @@ mod tests {
         assert_eq!(parse_ref("행 24:10"), Some((44, 24, Some(10))));
         assert_eq!(parse_ref("사도행전 24"), Some((44, 24, None)));
         assert_eq!(parse_ref("Acts 24:10-12"), Some((44, 24, Some(10))));
+        assert_eq!(parse_ref_range("Acts 24:10-12"), Some((44, 24, Some(10), Some(12))));
+        assert_eq!(parse_ref_range("요 3:16~18"), Some((43, 3, Some(16), Some(18))));
+        assert_eq!(parse_ref_range("창 1"), Some((1, 1, None, None)));
         assert_eq!(parse_ref("요일 1:9"), Some((62, 1, Some(9))));
         assert_eq!(parse_ref("1 John 1:9"), Some((62, 1, Some(9))));
         assert_eq!(parse_ref("사랑"), None);

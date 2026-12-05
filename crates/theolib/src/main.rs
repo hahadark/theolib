@@ -116,6 +116,12 @@ enum McpCmd {
     Test,
     /// 주소를 환경변수 THEOLIB_IMPORT_MCP 에서 읽어 저장
     Set,
+    /// 로컬 서재 자료를 읽는 stdio MCP 서버 실행
+    Serve {
+        /// 자료 폴더 경로(생략 시 포터블 data 폴더 또는 기본 경로)
+        #[arg(long)]
+        data: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -365,6 +371,13 @@ fn cmd_mcp(home: &Home, c: McpCmd) -> Result<()> {
                     println!("{n}");
                 }
             }
+        }
+        McpCmd::Serve { data } => {
+            let h = match data {
+                Some(p) => Home::at(p),
+                None => home.clone(),
+            };
+            theolib_core::mcp_server::serve_stdio(&h)?;
         }
     }
     Ok(())

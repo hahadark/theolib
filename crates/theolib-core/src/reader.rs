@@ -315,6 +315,57 @@ impl Reader {
         Ok(out)
     }
 
+    /// 주석 항목 id 로 단일 주석을 읽는다(숨긴 시리즈 제외, AI 보정본이 켜져 있으면 반영).
+    pub fn note_by_id(&self, id: i64) -> Result<Option<Note>> {
+        for f in self.files("comm") {
+            let c = self.db(&f)?;
+            let Ok(mut s) = c.prepare(
+                "SELECT n.id,n.series,coalesce(m.name,n.series),coalesce(n.title,''),coalesce(n.ref,''),coalesce(n.text,''),n.start_key,n.end_key,n.ch1,n.ch2,n.bk,coalesce(n.seq,-1)
+                 FROM note n LEFT JOIN series m ON m.id=n.series
+                 WHERE n.id=?1",
+            ) else {
+                continue;
+            };
+            let hit = s.query_row([id], |r| {
+                let title: String = r.get(3)?;
+                let (kind, title) = split_kind(&title);
+                Ok(Note {
+                    id: r.get(0)?,
+                    comm: r.get(1)?,
+                    comm_name: r.get(2)?,
+                    kind,
+                    title,
+                    r#ref: r.get(4)?,
+                    fmt: "text".into(),
+                    body: r.get(5)?,
+                    start_key: r.get(6)?,
+                    end_key: r.get(7)?,
+                    ch1: r.get(8)?,
+                    ch2: r.get(9)?,
+                    bk: r.get(10)?,
+                    seq: r.get(11)?,
+                    fixed: false,
+                })
+            });
+            if let Ok(mut n) = hit {
+                if self.is_hidden(&format!("s:{}", n.comm)) {
+                    return Ok(None);
+                }
+                if n.seq >= 0 {
+                    let fixes = crate::fix::applied(&self.home, n.bk);
+                    if let Some((h, t)) = fixes.get(&(n.comm.clone(), n.seq)) {
+                        if *h == crate::fix::hash(&n.body) {
+                            n.body = t.clone();
+                            n.fixed = true;
+                        }
+                    }
+                }
+                return Ok(Some(n));
+            }
+        }
+        Ok(None)
+    }
+
     /// 한 시리즈의 풀이 원문. lo..hi 는 장*1000+절 범위, intro 가 참이면 서론(키 0)도 함께.
     pub fn comm_raw(&self, series: &str, bk: i64, lo: i64, hi: i64, intro: bool) -> Result<Vec<RawNote>> {
         let mut out: Vec<RawNote> = vec![];

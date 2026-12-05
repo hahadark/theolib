@@ -5,6 +5,7 @@ pub mod home;
 pub mod html;
 pub mod localfiles;
 pub mod mcp;
+pub mod mcp_server;
 pub mod reader;
 pub mod search;
 pub mod secret;
